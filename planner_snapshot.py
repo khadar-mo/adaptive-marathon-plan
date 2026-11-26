@@ -6,6 +6,8 @@ import availability
 import fitness
 import fm_snapshots
 from planner_numbers import rounded_distance
+import workload
+import workload_processing
 import workload_inputs as wi
 
 VERSION = "planner-g6-start-week-v1"
@@ -28,6 +30,10 @@ def accepted(db, identity, decided_at):
                 or bundle["g5"]["knowledge_cutoff"] != row["knowledge_cutoff"]
                 or bundle["configuration"]["fitness"]["version"] != row["config_version"]
                 or result["lineage"]["fitness_config"] != row["config_version"]
+                or result["fitness"]["event_cutoff"] != row["event_cutoff"]
+                or result["fitness"]["knowledge_cutoff"] != row["knowledge_cutoff"]
+                or result["fitness"]["config_version"] != row["config_version"]
+                or not result["fitness"]["algorithm_version"]
                 or result["lineage"]["code"] != {"g6": bundle["code_sha256"], "g5": bundle["g5"]["code_sha256"], **bundle["g5"]["upstream"]}
                 or result["planner"]["basis"] != "START" or result["planner"]["timezone"] != "Europe/London"):
             raise ValueError("INVALID: snapshot input, configuration or algorithm lineage does not match.")
@@ -39,6 +45,7 @@ def accepted(db, identity, decided_at):
             if (not tokens or seen.intersection(tokens) or not actual["completed_by_cutoff"]
                     or wi.stamp(actual["end_utc"]) > t or wi.stamp(actual["start_utc"]) > wi.stamp(actual["end_utc"])
                     or wi.stamp(actual["canonical_created_at"]) > k
+                    or actual["source_created_at"] is not None and wi.stamp(actual["source_created_at"]) > k
                     or actual["canonical_version_id"] != source["canonical_version_id"]
                     or actual["source_version_id"] != source["selected_source_version_id"]
                     or actual["distance_m"] != source["measures"]["distance_m"]
@@ -81,6 +88,16 @@ def week_accounting(snapshot, week):
                      "fm_end_week": end_week.isoformat(), "cross_week": end_week != first,
                      "source_url": f"/api/snapshots/{snapshot['header']['id']}/activities/{actual['activity_id']}"})
     rows.sort(key=lambda r: (r["start_utc"], r["activity_id"]))
+    if report is None and not future:
+        # G3 limits its display to 17 weeks, not its frozen input history.
+        # Reuse its interval policy on G6's saved evidence for older P1 weeks.
+        span = (start, min(end, cutoff), True, end > cutoff)
+        census = workload.coverage({"records": source["coverage"], "event_cutoff": snapshot["header"]["event_cutoff"]}, span, "START")
+        gaps = [g for g in source["processing_gaps"] if workload_processing.affects(g, span, "START", cutoff)]
+        unassigned = sum(workload_processing.affects({"timing": None,
+            "known_start_utc": r["accepted_summary"].get("start_utc") if r["timing_issue"] != "INVALID_TIMING" else None},
+            span, "START", cutoff) for r in source["unassigned"])
+        report = workload.summarize(rows, census, unassigned, gaps)
     if report and set(report["activity_ids"]) != {r["activity_id"] for r in rows}:
         raise ValueError("INVALID: G6 START membership disagrees with its accepted actual rows.")
     subtotal = sum(r["distance_m"] for r in rows if r["distance_m"] is not None)
@@ -99,5 +116,5 @@ def week_accounting(snapshot, week):
             "unassigned_timing_count": report["unassigned_timing_count"] if report else None,
             "missing_distance_count": sum(r["distance_m"] is None for r in rows),
             "unassigned": source["unassigned"], "excluded": source["excluded"], "processing_gaps": source["processing_gaps"],
-            "out_of_snapshot_window": window is None and not future,
+            "outside_fm_display_window": window is None and not future,
             "future_dates_are_history_gaps": False}

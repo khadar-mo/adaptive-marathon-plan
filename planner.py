@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 from typing import Annotated, Literal
 
-from pydantic import Field, TypeAdapter, model_validator
+from pydantic import Field, TypeAdapter, field_validator, model_validator
 
 import availability
 from availability import Input, digest, encoded
@@ -43,6 +43,13 @@ class Event(Input):
     expected_revision: Hash | None
     actor: Annotated[Text, Field(max_length=100)]
     reason: Text
+
+    @field_validator("confirm", mode="before", check_fields=False)
+    @classmethod
+    def deliberate_confirmation(cls, value):
+        if value is not True:
+            raise ValueError("Explicit confirmation must be the JSON boolean true.")
+        return value
 
 
 class ContextEvent(Event):
@@ -232,7 +239,6 @@ def uncertainties(facts):
 
 
 def reduce(week, prior, event, facts, event_id, at):
-    raw = event.model_dump()
     proposal = deepcopy(prior["proposal"]) if prior else None
     approvals = deepcopy(prior["approvals"]) if prior else []
     acknowledgements = deepcopy(prior["acknowledgements"]) if prior else []
@@ -324,6 +330,10 @@ def reduce(week, prior, event, facts, event_id, at):
               "known_completed_m": account["known_completed_m"], "remaining_m": remaining, "overrun_m": overrun,
               "planned_remaining_m": planned, "accounting": account, "goal": facts["goal"], "preferences": facts["preferences"],
               "availability": facts["availability"], "day_occupancy": occupancy(facts), "sessions": sessions,
+              "occupied_intervals": [{k: a[k] for k in ("activity_id", "canonical_version_id", "start_utc", "end_utc")}
+                  for a in facts["snapshot"]["planner"]["actuals"]
+                  if wi.stamp(a["start_utc"]) < wi.stamp(account["end_exclusive_utc"])
+                  and wi.stamp(a["end_utc"]) > wi.stamp(account["start_utc"])],
               "proposal": proposal, "approvals": approvals, "acknowledgements": acknowledgements,
               "decision": decision, "conflict": conflict, "uncertainty": ledger,
               "snapshot": {k: facts["snapshot"][k] for k in ("header", "adapter_version", "lineage", "configuration", "validation", "freshness")}}
@@ -383,6 +393,8 @@ def replay(store, week, identity):
         record = version(db, week, identity)
         if record is None:
             raise KeyError("Planner revision not found.")
+        if record["config_id"] != VERSION or record["config"] != CONFIG:
+            return {"version_id": identity, "status": "REQUIRES_RECORDED_CODE"}
         row = db.execute("SELECT inputs FROM planner_revisions WHERE id=?", (identity,)).fetchone()
         event = db.execute("SELECT payload,received_at FROM planner_events WHERE id=?", (record["event_id"],)).fetchone()
         prior = version(db, week, record["previous_revision_id"]) if record["previous_revision_id"] else None
