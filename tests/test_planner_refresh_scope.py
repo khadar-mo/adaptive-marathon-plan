@@ -86,6 +86,9 @@ async def test_other_week_and_capture_time_are_noop_future_feedback_is_exact_tar
         await save(client,'2026-11-02',submission('2026-11-02',request_id='other-week'))
         await enter(client,report(kind='preweek',activity_id=None,week='2027-03-08',source_id='distant',reported_at='2026-10-25T18:00:00Z'))
         await upload(client,('later-run.fit',fit('2026-11-02',seed=1)))
+        await enter(client,[wellness(source_id='later-wellness',local_date='2026-11-02'),
+            report(activity_id=2,source_id='later-run-report',reported_at='2026-11-02T11:00:00Z'),
+            {'kind':'strength','source':'self-report','source_id':'later-strength','local_date':'2026-11-02','duration_s':'1800','status':'completed'}])
         await process(client)
         assert await latest(client)==original
         await client.post('/api/snapshots',json={})

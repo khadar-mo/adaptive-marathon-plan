@@ -400,6 +400,14 @@ G6 publication between discovery and application: the final writer includes ever
 consumed source in the material handling. Re-delivered context citations alone
 remain a no-op while their raw provenance stays retained.
 
+Prior-run feedback, wellness baseline days and preceding strength exposures are
+also retained conservatively as input evidence for a later planning week, without
+inventing a coaching lookback or selecting a readiness policy. The cross-week
+regressions verify pending-candidate supersession, old review/replay, stale
+approval rejection and preservation of an already approved target. Exact weekly
+report targets and truly later measurements remain scoped; repeated citations
+remain provenance rather than material change.
+
 ## Starting-volume proposals — issue #20
 
 P1 calculates a provisional median from at least three complete closed weeks in

@@ -11,6 +11,29 @@
 9. **Acceptance and regression proof.** Tests cover physical FIT/complete census, unknown census, date corrections moving actuals between weeks, linked-session preservation, target-specific context and corrections, unrelated future/history no-ops, unchanged recapture/recompute, exact settings/calendar pins, prior-running fitness evidence, later explicit target preservation, failure/restart and concurrency. Main source and calendar links resolve through ordinary routes. The focused API/P0 suite passes 37 tests; the refresh and existing P0 Chromium replays pass 2 tests. Disabling the material-change append makes the main normal-FIT test fail at revision 2 instead of 3; restoring it passes. Exact issue acceptance and test mapping appear below. Broader final results are recorded in the PR. These are software checks, not physiological validation or real Garmin matching.
 10. **Review, limits and integration.** The PR carries local affected-suite and full CI evidence and receives an independent immutable-head review before coordinator merge. Integration with merged P1 `130fa78d52dd5e6e3d0755b67aa183ac3e8d9821` retains both routers, navigation, acceptance records and the identical shared transaction helper. A pending P1 proposal is superseded by relevant context, its stale candidate cannot be approved even with the latest revision ID, and a new explicit review is available. Existing baseline records/replay and already approved targets stay fixed. The reviewer also reproduced the prior-census and discovery/publication gaps; normal-route regressions failed before each fix and pass afterward. The prior-census test changes two complete eligible weeks to three with unchanged runs, invalidates the stale manual proposal, and obtains 48,000 m only through a new explicit P1 review. The worker supplies no solver, readiness threshold, automatic target approval, warning override, medical clearance or planned dose. No expiry threshold or complete census is fabricated. Scheduled taper/goal-review policy and future coaching consequences remain later handlers' responsibility.
 
+Cross-week context is deliberately conservative **engineering input scope**, not a
+coaching window. Earlier completed-run feedback, wellness observations/baseline
+days and strength exposures remain candidate evidence for later weeks because
+downstream explicitly configured policies can use them. The refresh does not
+select such a policy, infer irrelevance from an absent policy, or impose a new
+lookback limit. Exact preweek targets remain exact, and measurements or linked
+runs wholly later than the target week remain outside its comparison. A date-only
+observation retains its possible local-day interval rather than a fabricated
+timestamp; an explicit observation timestamp bounds applicability directly.
+Only duplicate citation lists are removed from semantic comparison; the full
+source facts and citations remain in G6 and the handling contract.
+
+The coordinator reproduced prior-run pain changing a configured upcoming-week
+readiness interpretation while the old refresh incorrectly kept its pending
+proposal. Three normal-route regression cases failed before the scope fix: that
+post-run flag, a prior wellness day completing a 14-day baseline, and prior
+strength exposure. They now require a superseding planner revision, stale-option
+rejection, preserved old baseline/replay, a new explicit review, and an unchanged
+45,000 m approved target after later correction. A separate no-op regression
+includes truly later wellness, strength, post-run feedback and a differently
+targeted preweek report. The synthetic readiness lookback/freshness choices belong
+only to the test's explicit policy; the processor supplies none.
+
 ## Acceptance mapping (issue wording)
 
 1. “Create an explicitly approved synthetic week through P0. Import a FIT through the ordinary HTTP route and allow normal processing. The new actual changes the reconciled balance once; duplicate import and worker restart do not double count it. Replaying the original plan still gives the original result.”

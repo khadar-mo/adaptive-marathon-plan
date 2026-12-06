@@ -1,6 +1,6 @@
 """Restart-safe input reconciliation for existing weeks; no prescription authority."""
 import asyncio
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 import json
 import logging
 import sqlite3
@@ -97,17 +97,26 @@ def discover(db, at):
                    (identity,source,key,at,known,wi.encoded(value)))
 
 
-def scope_date(record, start, end):
+def scope_date(record, end):
+    if record.get('observed_at'):
+        return wi.stamp(record['observed_at']) < end
     if record.get('local_date'):
         zone = ZoneInfo(record.get('timezone','Europe/London'))
         lower = datetime.combine(date.fromisoformat(record['local_date']),time(),zone)
-        upper = lower + timedelta(days=1)
-        return lower < end and upper > start
+        # This is an interval boundary, not a fabricated measurement instant.
+        return lower < end
     return False
 
 
 def context_for_week(records, actuals, week):
-    _,_,start,end = availability.week_bounds(week)
+    """Conservative input scope; downstream explicit policies own lookbacks.
+
+    Prior-run reports, wellness baselines and adjacent strength exposure can be
+    relevant without belonging to the target week. No absence of a selected
+    policy establishes that earlier evidence is irrelevant. Exact weekly report
+    targets and truly later measurements remain separate.
+    """
+    _,_,_,end = availability.week_bounds(week)
     owners = {member: row for row in actuals for member in row['identity']['member_ids']}
     chosen = []
     for record in records:
@@ -117,16 +126,15 @@ def context_for_week(records, actuals, week):
             include = record['week'] == week
         elif kind == 'post_run':
             actual = owners.get(record['activity_id'])
-            include = bool(actual and start <= wi.stamp(actual['start_utc']) < end)
+            include = bool(actual and wi.stamp(actual['start_utc']) < end)
         elif kind in ('strength','wellness'):
-            include = scope_date(record,start,end)
+            include = scope_date(record,end)
         elif kind == 'coverage' and record.get('domain') in ('strength','wellness','post_run','preweek'):
             first, last = record.get('first'), record.get('last')
             if first and last:
                 zone = ZoneInfo(record.get('timezone','Europe/London'))
                 lower = datetime.combine(date.fromisoformat(first),time(),zone)
-                upper = datetime.combine(date.fromisoformat(last)+timedelta(days=1),time(),zone)
-                include = lower < end and upper > start
+                include = lower < end
         if include:
             chosen.append(record)
     return chosen
