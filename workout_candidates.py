@@ -2,7 +2,6 @@
 
 This module prepares objectives. It does not approve a target or activate a plan.
 """
-from copy import deepcopy
 from datetime import datetime, time, timedelta
 from decimal import Decimal, localcontext
 from fractions import Fraction
@@ -265,7 +264,7 @@ def option(facts, template, day, distance, histories):
 
 
 def long_score(item, config, recent):
-    distance, share = Fraction(item["distance_m"]), numeric(item["weekly_share"])
+    distance = Fraction(item["distance_m"])
     # Use the original integer fraction rather than its display representation.
     share = distance / item.pop("_target_m")
     prior = recent["selected"]
@@ -286,6 +285,30 @@ def long_score(item, config, recent):
     return {"total": fraction_record(total), "components": components,
             "duration_pressure": "(upper duration / explicitly entered reference seconds) ** configured power",
             "evidence_status": "PROVISIONAL", "recent_history_date": item["date"]}, total
+
+
+def second_quality_reasons(facts, candidate, selected, event, used, remaining):
+    why = []
+    if facts["readiness"]["state"] != "ORDINARY":
+        why.append("READINESS_NOT_SUPPORTED")
+    if event.second_quality_min_spacing_s is None:
+        why.append("RECOVERY_SPACING_POLICY_MISSING")
+    else:
+        minimum = Fraction(event.second_quality_min_spacing_s)
+        for prior in selected:
+            a, b = sorted([prior["time_fit"], candidate["time_fit"]], key=lambda s: s["start_utc"])
+            gap = numeric(str((wi.stamp(b["start_utc"]) - wi.stamp(a["end_utc"])).total_seconds()))
+            if gap < minimum:
+                why.append("SECOND_QUALITY_SPACING_UNSUPPORTED")
+                break
+        for actual in facts["snapshot"]["planner"]["actuals"]:
+            gap = numeric(str((wi.stamp(candidate["time_fit"]["start_utc"]) - wi.stamp(actual["end_utc"])).total_seconds()))
+            if gap < minimum:
+                why.append("COMPLETED_RUN_SPACING_UNSUPPORTED")
+                break
+    if used + candidate["distance_m"] > (remaining or 0):
+        why.append("PRIORITY_OBJECTIVES_USE_REMAINING_DISTANCE")
+    return why
 
 
 def intensity(selected, template_map, model):
@@ -350,7 +373,7 @@ def calculate(facts, submission):
                     continue
                 distances = range(event.long_run.minimum_m, event.long_run.maximum_m + 1, 100)
             else:
-                distances = [template["accounting"]["total_m"]]
+                distances = [min(template["accounting"]["total_m"], remaining) if template["role"] == "EASY" else template["accounting"]["total_m"]]
             for day in chosen.dates:
                 for distance in distances:
                     considered += 1
@@ -361,10 +384,11 @@ def calculate(facts, submission):
                                 "message": "Narrow the explicitly configured range or raise the engineering enumeration budget. No partial ranking is selected."}
                     item = option(facts, template, day, distance, histories)
                     if item is None:
+                        rejected.append({"role":template["role"],"template_id":template["template_id"],
+                                         "date":day,"distance_m":distance,"reason":"TEMPLATE_DISTANCE_BOUNDS"})
                         continue
                     if distance > remaining or item["time_fit"]["status"] != "INDIVIDUAL_WINDOW_FIT":
-                        rejected.append({"option_id": item["option_id"], "role": template["role"], "template_id": template["template_id"],
-                                         "distance_m": distance, "date": day, "reason": "EXCEEDS_REMAINING" if distance > remaining else item["time_fit"]["reason"]})
+                        rejected.append({**item, "reason": "EXCEEDS_REMAINING" if distance > remaining else item["time_fit"]["reason"]})
                         continue
                     if template["role"] == "LONG_RUN":
                         item["_target_m"] = target
@@ -383,23 +407,13 @@ def calculate(facts, submission):
             raise ValueError(f"The selected {role} alternative is unavailable under these exact inputs. Clear it or choose a current option.")
         candidate = next((o for o in options if o["option_id"] == desired), options[0] if options else None)
         if role == "SECOND_QUALITY" and candidate:
-            why = []
-            if facts["readiness"]["state"] != "ORDINARY":
-                why.append("READINESS_NOT_SUPPORTED")
-            if event.second_quality_min_spacing_s is None:
-                why.append("RECOVERY_SPACING_POLICY_MISSING")
-            else:
-                for prior in selected:
-                    a, b = sorted([prior["time_fit"], candidate["time_fit"]], key=lambda s: s["start_utc"])
-                    gap = numeric(str((wi.stamp(b["start_utc"]) - wi.stamp(a["end_utc"])).total_seconds()))
-                    if gap < Fraction(event.second_quality_min_spacing_s):
-                        why.append("SECOND_QUALITY_SPACING_UNSUPPORTED")
-                        break
-            if used + candidate["distance_m"] > (remaining or 0):
-                why.append("PRIORITY_OBJECTIVES_USE_REMAINING_DISTANCE")
+            if not desired:
+                candidate = next((o for o in options if not second_quality_reasons(facts, o, selected, event, used, remaining)), candidate)
+            why = second_quality_reasons(facts, candidate, selected, event, used, remaining)
             conditional = {"status": "OMITTED_FOR_REVIEW" if why else "CONDITIONALLY_INCLUDED", "reasons": why,
                            "minimum_spacing_s": str(event.second_quality_min_spacing_s) if event.second_quality_min_spacing_s is not None else None,
                            "readiness_state": facts["readiness"]["state"],
+                           "selected_date": candidate["date"] if not why else None,
                            "explanation": "Long-run and primary-quality objectives take precedence. The second quality session is movable or replaceable with easy volume; scheduling must recheck its spacing."}
             if why:
                 continue
@@ -440,7 +454,7 @@ def calculate(facts, submission):
             "selected_total_m": used, "unallocated_m": max(0, remaining - used) if remaining is not None else None,
             "phase": event.phase, "adaptation_objective": event.adaptation_objective,
             "selected": selected, "alternatives": alternatives, "rejected": rejected,
-            "long_run_alternative": alternatives["LONG_RUN"][1] if len(alternatives["LONG_RUN"]) > 1 else None,
+            "long_run_alternative": next((o for o in alternatives["LONG_RUN"] if not any(s["option_id"] == o["option_id"] for s in selected)), None),
             "l30_by_date": histories, "recent_long_runs": recent, "conditional_quality": conditional,
             "readiness": facts["readiness"], "observed_classification": facts["labels"],
             "intensity": intensity(selected, template_map, config["intensity_model"]),
@@ -456,6 +470,35 @@ def current(db, week):
         return None
     row = db.execute("SELECT payload FROM workout_candidate_versions WHERE week=? ORDER BY revision DESC LIMIT 1", (week,)).fetchone()
     return json.loads(row[0]) if row else None
+
+
+def handoff_in_db(db, week, identity, expected_plan_revision):
+    """P4 consumes the latest choices and exact current plan in its transaction."""
+    record = current(db, week)
+    plan = planner.current(db, week)
+    if (not record or record["version_id"] != identity or not plan
+            or plan["version_id"] != expected_plan_revision or record["plan_revision_id"] != expected_plan_revision):
+        raise planner.Conflict("The workout choices or weekly plan changed. Prepare a current review before scheduling.")
+    row = db.execute("SELECT inputs FROM workout_candidate_versions WHERE id=?", (identity,)).fetchone()
+    facts = json.loads(row[0])
+    if digest(facts) != record["input_hash"] or digest({k:v for k,v in record.items() if k != "version_id"}) != identity:
+        raise ValueError("Saved workout inputs do not match their immutable identity.")
+    return {"record": record, "inputs": facts}
+
+
+def date_evidence(store, week, identity, proposed_date):
+    first, last, _, _ = availability.week_bounds(week)
+    day = availability.calendar_day(proposed_date)
+    if not first <= day < last:
+        raise ValueError("Choose a proposed START date within this London week.")
+    with store.history() as db:
+        row = db.execute("SELECT payload,inputs FROM workout_candidate_versions WHERE week=? AND id=?", (week, identity)).fetchone() if wi.table(db,"workout_candidate_versions") else None
+        if row is None:
+            raise KeyError("Workout candidate version not found in this week.")
+        record, facts = json.loads(row[0]), json.loads(row[1])
+        if record["schema_version"] != VERSION:
+            return {"version_id":identity,"status":"REQUIRES_RECORDED_CODE"}
+        return {"version_id":identity,"snapshot_id":record["snapshot_id"],"history":date_history(facts["snapshot"],proposed_date)}
 
 
 def collect(db, week, event, at):
@@ -517,6 +560,7 @@ def prepare(store, week, raw):
                   "submitted": submitted, "configuration": {**config, "version_id": digest(config)},
                   "plan_revision_id": facts["plan"]["version_id"], "snapshot_id": facts["plan"]["snapshot_id"],
                   "source_versions": facts["plan"]["source_versions"], "input_hash": digest(facts), "result": result,
+                  "interpretation_time": "Current recorded workout policy applied to the selected frozen snapshot; no earlier prescription or calibration selection is inferred.",
                   "handoff": {"schema_version": "workout-candidate-handoff-v1", "plan_revision_id": facts["plan"]["version_id"],
                       "snapshot_id": facts["plan"]["snapshot_id"], "templates": facts["templates"], "calendar": facts["calendar"],
                       "target_m": facts["plan"]["active_approved_m"], "remaining_m": facts["plan"]["remaining_m"],

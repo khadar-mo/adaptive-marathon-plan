@@ -501,6 +501,15 @@ unconfigured until supplied. The policy editor saves a new immutable version; it
 does not change reports or approve training. [Readiness inputs and acceptance](docs/specs/readiness-acceptance.md)
 describe the five states, target applicability, API and replay.
 
+From **Planner → Workout candidates**, choose saved workout revisions, proposed
+dates and explicit provisional scoring inputs. The page explains ranked long-run
+alternatives, actual time windows, historical source runs, every-session distance
+warnings and the exact easy remainder. It retains quality work blocks and shows
+unverified intensity instead of translating Garmin zones automatically. Preparing
+or changing these choices preserves the approved target and requires later joint
+scheduling before activation. [Workout candidate inputs and acceptance](docs/specs/p3-acceptance.md)
+describe the API, immutable replay and handoff.
+
 ## Check local storage
 
 In another terminal, run `python3 runs.py health`. It calls only `GET http://127.0.0.1:8001/health`. The server opens SQLite read-only and reads its schema. A readable database, including an empty one, returns HTTP 200 and `{"status":"ok"}`. A missing, unreadable or invalid database returns 503. The CLI exits nonzero on failure. To check health before the first import, create an empty database with `python3 -c "from pathlib import Path; Path('runs.sqlite3').touch(mode=0o600)"` in the working directory.

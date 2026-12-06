@@ -10,11 +10,11 @@ import workout_candidates as candidates
 
 
 def text(label, name, value="", *, required=False):
-    return f'<label>{e(label)}<input name="{e(name)}" value="{e(value if value is not None else "")}" {"required" if required else ""}></label>'
+    return f'<label>{e(label)}<input aria-label="{e(label)}" name="{e(name)}" value="{e(value if value is not None else "")}" {"required" if required else ""}></label>'
 
 
 def select(label, name, choices, selected):
-    return f'<label>{e(label)}<select name="{e(name)}">' + ''.join(f'<option value="{e(key)}" {"selected" if key == selected else ""}>{e(title)}</option>' for key, title in choices) + '</select></label>'
+    return f'<label>{e(label)}<select aria-label="{e(label)}" name="{e(name)}">' + ''.join(f'<option value="{e(key)}" {"selected" if key == selected else ""}>{e(title)}</option>' for key, title in choices) + '</select></label>'
 
 
 def explain(record):
@@ -50,6 +50,15 @@ def explain(record):
                 body += f'<dt>{e(key.title())}</dt><dd>{e(term["weighted"]["value"] if term["weighted"] else "Omitted: unknown history")}; weight {e(term["weight"])}, normalization {e(term["normalization"])}.</dd>'
             body += '</dl>' + detail("Exact score and duration-pressure formula", item["score"])
         body += detail("Individual time window and exposure evidence", {"fit": item["time_fit"], "exposure": spike}) + '</article>'
+    rejected = result.get("rejected", [])
+    if rejected:
+        body += '<h3>Options that do not fit</h3><p>The first 20 exclusions are shown here; the full saved list is available below. The weekly target is retained.</p><div class="table-wrap"><table><thead><tr><th>Date</th><th>Metres</th><th>Weekly share</th><th>Duration seconds</th><th>Reason</th></tr></thead><tbody>'
+        for item in rejected[:20]:
+            share = f'{Decimal(item["weekly_share"])*100:.2f}%' if item.get("weekly_share") else "unknown"
+            dose = item.get("accounting", {})
+            duration = f'{dose.get("duration_lower_s")}–{dose.get("duration_upper_s")}' if dose.get("duration_upper_s") is not None else "unknown"
+            body += f'<tr><td>{e(item["date"])}</td><td>{item["distance_m"]}</td><td>{e(share)}</td><td>{e(duration)}</td><td>{e(item["reason"].replace("_"," ").capitalize())}</td></tr>'
+        body += '</tbody></table></div>'
     body += '<h3>Historical long runs and source records</h3>'
     seen = set()
     for day, history in result.get("l30_by_date", {}).items():
@@ -157,7 +166,7 @@ def page(week, state, record, template_rows, *, historical=False):
             dates = prior.get(revision,{}).get("dates",[])
             body += f'<div data-template="{e(json.dumps(data))}"><label><input type="checkbox" {"checked" if revision in prior else ""}> {e(row["name"])} · {e(row["role"].replace("_"," ").title())} · revision {row["revision"]}</label>'
             body += text("Proposed dates for "+row["name"]+" revision "+str(row["revision"]),"dates",", ".join(dates))
-            body += f'<a href="/workout-templates/{e(row["template_id"])}?version={revision}">Inspect this template</a></div>'
+            body += f'<a href="/workout-templates/{e(row["template_id"])}?version_id={revision}">Inspect this template</a></div>'
             for block in row["blocks"]:
                 zone = block.get("zone")
                 if zone and zone.get("calibration"):

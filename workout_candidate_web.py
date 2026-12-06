@@ -50,6 +50,11 @@ def replay(request: Request, week: str, identity: str):
     return call(candidates.replay, request.app.state.store, week, identity)
 
 
+@router.get("/api/workout-candidates/weeks/{week}/versions/{identity}/dates/{proposed_date}")
+def date_evidence(request: Request, week: str, identity: str, proposed_date: str):
+    return call(candidates.date_evidence, request.app.state.store, week, identity, proposed_date)
+
+
 @router.get("/workout-candidates", response_class=HTMLResponse)
 def page(request: Request, week: str | None = None, version: str | None = None):
     today = datetime.now(ZoneInfo("Europe/London")).date()
