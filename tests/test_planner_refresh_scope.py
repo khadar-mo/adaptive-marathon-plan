@@ -322,3 +322,77 @@ async def test_context_redelivery_with_new_raw_citation_is_not_a_material_change
         result=await process(client)
         assert await latest(client)==current
         assert result['handlings'][0]['status']=='NO_OP'
+
+
+async def test_sources_published_between_discovery_and_apply_are_in_material_handling(history,monkeypatch):
+    from contextlib import contextmanager
+    import app
+    import availability
+    import validation_refresh
+    async with server() as client:
+        await initial(client)
+        await process(client)
+        a=report(kind='preweek',activity_id=None,week='2027-03-08',source_id='unrelated-A',reported_at='2026-10-25T18:00:00Z')
+        await enter(client,a)
+        b=report(kind='preweek',activity_id=None,week=WEEK,source_id='relevant-B',reported_at='2026-10-25T18:00:00Z')
+        store=app.app.state.store
+        connect=store.connect
+        injected=False
+        @contextmanager
+        def interleave(*args,**kwargs):
+            nonlocal injected
+            with connect(*args,**kwargs) as db:
+                yield db
+                boundary=(kwargs.get('write') and not injected and
+                    db.execute("SELECT 1 FROM planner_refresh_attempts WHERE status='PENDING'").fetchone())
+            if boundary:
+                injected=True
+                # Commit normal ingress and let the ordinary G6 publisher catch
+                # up after discovery's commit, before the final planner writer.
+                context_data.ingest(store,context_data.encoded(b).encode())
+                availability.save(store,WEEK,submission(WEEK,request_id='concurrent-calendar'))
+                validation_refresh.refresh(store)
+        monkeypatch.setattr(store,'connect',interleave)
+        result=await process(client)
+        assert injected
+        handling=result['handlings'][0]
+        assert handling['material_change']
+        sources=[(await client.get(s['event_url'])).json() for s in handling['sources']]
+        ids={s['payload'].get('original',{}).get('record',{}).get('source_id') for s in sources}
+        assert {'unrelated-A','relevant-B'}<=ids
+        assert any(s['source']=='availability_revisions' for s in sources)
+        hook=(await client.get('/api/planner/input-handlings/'+handling['id'])).json()
+        assert {r['source_id'] for r in hook['inputs']['snapshot']['recovery']['feedback']}=={'unrelated-A','relevant-B'}
+        assert hook['plan']['availability']['submitted']['request_id']=='concurrent-calendar'
+        before=await latest(client)
+        assert (await process(client))['status']=='CURRENT'
+        assert await latest(client)==before
+
+
+async def test_new_unassigned_timing_preserves_subtotal_and_removes_false_complete_balance(history):
+    from garmin_fit_sdk import Encoder
+    async with server() as client:
+        await initial(client)
+        await upload(client,('known.fit',fit()))
+        await complete_manifest(client)
+        await process(client)
+        before=await latest(client)
+        assert before['completed_m']==5001
+        start=convert_datetime_to_timestamp(datetime.fromisoformat('2026-10-27T10:00:00+00:00'))
+        encoder=Encoder()
+        encoder.on_mesg(0,{'type':4,'manufacturer':1,'product':9876,'serial_number':777,'time_created':start})
+        encoder.on_mesg(18,{'sport':1,'start_time':start,'timestamp':start+600,'total_distance':3000})
+        encoder.on_mesg(20,{'timestamp':start,'distance':0})
+        encoder.on_mesg(20,{'timestamp':start+600,'distance':3000})
+        encoder.on_mesg(34,{'timestamp':start+600,'num_sessions':1})
+        raw=bytes(encoder.close())
+        await upload(client,('unknown-end.fit',raw))
+        await process(client)
+        current=await latest(client)
+        assert current['revision']==before['revision']+1
+        assert current['known_completed_m']==5001 and current['completed_m'] is None and current['remaining_m'] is None
+        assert current['accounting']['unassigned_timing_count']==1
+        assert current['active_approved_m']==80000 and current['approvals']==before['approvals']
+        await upload(client,('unknown-end-again.fit',raw))
+        await process(client)
+        assert await latest(client)==current

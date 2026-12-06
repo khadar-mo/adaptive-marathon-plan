@@ -143,7 +143,15 @@ def frozen_projection(db, facts, week):
     for record in snapshot['planner']['coverage']:
         if wi.stamp(record['lower_utc']) < end and wi.stamp(record['upper_utc']) >= start:
             spans.append(record)
-    gaps = [r for r in snapshot['planner']['processing_gaps']
+    def gap_value(record):
+        # Inventory observation clocks vary on recapture; the unresolved source
+        # identity, original receipt and failure state are the relevant facts.
+        value = {k:v for k,v in record.items() if k not in ('inventory_id','known_at')}
+        if 'source_availability' in value:
+            value['source_availability'] = {k:v for k,v in value['source_availability'].items()
+                                             if k not in ('available_by','availability_basis')}
+        return value
+    gaps = [gap_value(r) for r in snapshot['planner']['processing_gaps']
             if workload_processing.affects(r,(start,end,True,False),'START',wi.stamp(snapshot['header']['event_cutoff']))]
     # Additional raw exports can cite the same immutable context version. Keep
     # those citations in G6, but do not treat redelivery as a changed runner input.
@@ -157,6 +165,17 @@ def frozen_projection(db, facts, week):
     # coordinates or a newly calculated physiological estimate.
     fitness_rows = [r for r in snapshot['planner']['actuals'] if wi.stamp(r['end_utc']) < end]
     fitness_ids = {member for r in fitness_rows for member in r['identity']['member_ids']}
+    history_coverage = [r for r in snapshot['planner']['coverage'] if wi.stamp(r['lower_utc']) < end]
+    def history_applicable(record):
+        begin = (record.get('timing') or {}).get('start_utc') or record.get('known_start_utc')
+        return begin is None or wi.stamp(begin) < end
+    history_gaps = [gap_value(r) for r in snapshot['planner']['processing_gaps'] if history_applicable(r)]
+    unassigned = [r for r in snapshot['planner']['unassigned'] if history_applicable({
+        'known_start_utc':r['accepted_summary'].get('start_utc') if r['timing_issue'] != 'INVALID_TIMING' else None})]
+    versions = {r['canonical_version_id'] for r in fitness_rows}
+    intensity = [r for r in bundle['g5']['workload']['records'] if r['kind']=='band_ledger' and r['canonical_version_id'] in versions]
+    profile_ids = {r['profile_version_id'] for r in intensity}
+    profiles = [r for r in bundle['g5']['workload']['referenced_profiles'] if r['version_id'] in profile_ids]
     observations = [{**{k:v for k,v in r.items() if k != 'age_coordinate_s'},
                      'candidate':{k:v for k,v in r['candidate'].items() if k not in ('context_event_as_of','context_knowledge_as_of')}}
                     for r in bundle['observations'] if r['ref']['activity_id'] in fitness_ids]
@@ -165,7 +184,9 @@ def frozen_projection(db, facts, week):
     run_context = [r for r in bundle['g5']['run_context'] if r['activity_id'] in fitness_ids]
     return {'version':VERSION,'week':week,'actuals':rows,'coverage':spans,'processing_gaps':gaps,
             'context':relevant,'uncertain_context':uncertain,
-            'fitness_evidence':{'actuals':fitness_rows,'observations':observations,'labels':labels,'run_context':run_context},
+            'fitness_evidence':{'actuals':fitness_rows,'observations':observations,'labels':labels,'run_context':run_context,
+                                'coverage':history_coverage,'processing_gaps':history_gaps,'unassigned':unassigned,
+                                'intensity':intensity,'profiles':profiles},
             'goal':facts['goal'],'preferences':facts['preferences'],'availability':facts['availability'],
             'configuration':{k:bundle['configuration'][k] for k in ('fitness','estimator','dated_active_fitness_config')}}
 
@@ -301,14 +322,17 @@ def refresh(store):
         attempt=db.execute("INSERT INTO planner_refresh_attempts(started_at,status) VALUES (?, 'PENDING')",(at,)).lastrowid
     try:
         with store.connect(write=True,create=True) as db:
-            # Another worker may have committed the same inputs while this one waited.
-            sources = [dict(r) for r in db.execute('SELECT * FROM planner_input_sources WHERE processed_at IS NULL ORDER BY rowid')]
             publication=db.execute('SELECT * FROM fm_refreshes ORDER BY through_sequence DESC LIMIT 1').fetchone()
             active = db.execute("SELECT 1 FROM imports WHERE state='running'").fetchone() or store.active_provider_attempts
             if active or publication['through_sequence'] != validation_refresh.watermark(db):
                 deferred='INGRESS_IN_PROGRESS' if active else 'INPUT_PUBLICATION_PENDING'
                 db.execute("UPDATE planner_refresh_attempts SET status=?,finished_at=? WHERE id=?",(deferred,wi.now(),attempt))
                 return {'status':deferred,'attempt_id':attempt,'handlings':[]}
+            # Both ingress and another publisher can finish after discovery. Pin
+            # the complete source inventory with the chosen G6/settings state in
+            # this final transaction, including concurrent calendar-only arrivals.
+            discover(db,wi.now())
+            sources = [dict(r) for r in db.execute('SELECT * FROM planner_input_sources WHERE processed_at IS NULL ORDER BY rowid')]
             snapshot=publication['snapshot_id']
             handlings=process_in_db(db,store,sources,snapshot,wi.now())
             db.execute("UPDATE planner_refresh_attempts SET status='COMPLETE',finished_at=? WHERE id=?",(wi.now(),attempt))

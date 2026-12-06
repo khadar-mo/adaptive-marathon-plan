@@ -392,6 +392,14 @@ target approval, warning override, medical clearance or schedule activation.
 See the [ten-item acceptance and integration contract](planner-refresh-acceptance.md)
 for the full evidence; final independent review and CI remain recorded on the PR.
 
+The merged P1 integration now proves that a new relevant report or prior-week
+completeness evidence supersedes an unapproved baseline candidate, preserves the
+old review/replay, rejects its stale approval and allows a fresh explicit review.
+Approved targets remain fixed. Review regressions also cover source arrivals and
+G6 publication between discovery and application: the final writer includes every
+consumed source in the material handling. Re-delivered context citations alone
+remain a no-op while their raw provenance stays retained.
+
 ## Starting-volume proposals — issue #20
 
 P1 calculates a provisional median from at least three complete closed weeks in
