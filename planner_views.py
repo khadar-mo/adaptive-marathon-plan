@@ -96,7 +96,7 @@ document.querySelectorAll('.planner-form').forEach(form => form.addEventListener
 """
 
 
-def page(week, state, record, snapshots, *, historical=False, saved=None):
+def page(week, state, record, snapshots, *, historical=False, saved=None, input_handling=''):
     body = (f'<form method="get"><label>Week beginning Monday<input type="date" name="week" value="{e(week)}" required></label>'
             '<button>Open week</button></form>'
             '<p><a href="/validation">Fitness snapshots</a> · <a href="/workload">Running census and workload</a> · '
@@ -104,6 +104,8 @@ def page(week, state, record, snapshots, *, historical=False, saved=None):
     if saved and record and saved == record["version_id"]:
         body += f'<p role="status">Saved revision {record["revision"]}.</p>'
     body += inspect(record) if record else '<p>No planner revision for this week. Choose a saved FitnessSnapshot to inspect its completed runs.</p>'
+    if not historical:
+        body += input_handling
     if historical:
         body += f'<p>Historical revision; retained unchanged. <a href="/planner?week={week}">Open current week</a>.</p>'
     else:
