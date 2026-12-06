@@ -26,3 +26,4 @@ runs.sqlite3-*
 runs-archive/
 !docs/specs/g6-acceptance.md
 !docs/specs/readiness-acceptance.md
+!docs/specs/p0-acceptance.md

@@ -39,7 +39,7 @@ features; it does not establish compliance with the new granular gates.
 | G4 — Candidate estimators | NOT_STARTED | No estimator implementation | Direct bests, Riegel comparator and CS/D′ with input ledger and synthetic checks | G2/G3 evidence |
 | G5 — Contextual state | NOT_STARTED | Activity HR/GPS presence only; no contextual model | Separate capability, endurance, recovery and uncertainty evidence | Accepted fitness inputs; wellness/feedback where available |
 | G6 — Validation/snapshots | SOFTWARE_IMPLEMENTED | Immutable T/K/C snapshots, scheduled forecasts, qualified holdouts and a common error ledger | Prospective personal validation remains open | G0–G5 and dated G1 source history |
-| P0 — FitnessSnapshot adapter | NOT_STARTED | No adapter or snapshot consumer | Master cross-engine contract, availability/quality checks and provenance | FitnessSnapshot producer |
+| P0 — FitnessSnapshot adapter | SOFTWARE_IMPLEMENTED | Real G6 adapter, exact START-week accounting, immutable decisions and explicit target approval primitives | Independent final review/CI; no scheduler or baseline dose policy | G6, dated G1/G3 evidence, #38 and #46 |
 | P1 — Starting volume approval | NOT_STARTED | No volume proposals/approvals | History-based baseline proposal and recorded approval | P0 and usable history |
 | P2 — Weekly progression | NOT_STARTED | No progression decisions | Versioned progression policy and history decisions | P1 and approved targets |
 | P3 — Workout candidates | NOT_STARTED | Source sport tags are displayed; no workout classification/selection | Long-run/quality/easy candidates with exact distance and evidence | P0–P2 |
@@ -362,3 +362,7 @@ The [ten-item readiness acceptance report](readiness-acceptance.md) records the
 synthetic API and actual Chromium precision, keyboard and responsive checks.
 This supplies interpretation for #21 and #24; it does not complete their decisions,
 change distance or schedules, record athlete approval, or establish clinical validity.
+
+## Planner foundation — issue #19
+
+P0 consumes the real G6 artifact and exact goal/preferences/availability revisions. It validates temporal and source lineage, converts each precise distance half up once, reconciles by London start week and keeps known subtotal separate from uncertain history. Current-week coverage to the cutoff, full closed-week coverage and unstarted future weeks have separate meanings. Older frozen history is not truncated by the FM display window. Explicit immutable target proposals, approvals, acknowledgements and session revisions retain original targets, sources and prior decisions. No unscheduled or unvalidated plan becomes ACTIVE. The coordinator's first independent existing-input checks passed; final review and CI are recorded in the PR. See the [ten-item P0 acceptance report and P1 interface](p0-acceptance.md). P1 dose policy, P4 scheduling and scientific validation remain separate gates.

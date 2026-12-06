@@ -391,6 +391,26 @@ The local API serves `GET /api/runner-settings/goal` and
 `GET /api/runner-settings/preferences`. Supply an absolute `as_of` timestamp
 or open an exact revision from the settings history.
 
+## Inspect a planner week and record a target decision
+
+Open **Planner** in the main navigation and select the Monday beginning the week.
+Choose a saved FitnessSnapshot and reconcile its completed runs with the selected
+calendar. The page shows original source distances, whole-metre conversions,
+START-week coverage, occupied daily session slots and missing information.
+Older weeks remain inspectable beyond the Fitness Model's displayed history.
+
+You can prepare a manual weekly target proposal and approve its exact option in a
+separate action. The original target, later approved target, completed subtotal,
+remaining distance and each prior decision stay visible. An approved target does
+not activate a schedule: P0 retains unscheduled or unvalidated candidates for the
+later planning stages. Reloading a page never approves anything.
+
+`GET /api/planner/snapshots/{id}/weeks/{Monday}` inspects frozen week accounting.
+`POST /api/planner/weeks/{Monday}/events` records explicit decisions with expected
+revision and idempotency checks. Exact prior revisions and replay are available
+under `/api/planner/weeks/{Monday}/versions/{id}`. See the
+[P0 acceptance report and policy integration contract](docs/specs/p0-acceptance.md).
+
 ## Compare performance estimators
 
 On **Best efforts**, choose **Compare performance estimators**. Select an event
