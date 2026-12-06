@@ -9,6 +9,11 @@ import views
 import workout_candidates as candidates
 
 
+def compact(value):
+    """Readable display only; exact saved numbers and editable strings stay intact."""
+    return format(Decimal(value), ".6g") if value is not None else "unknown"
+
+
 def text(label, name, value="", *, required=False):
     return f'<label>{e(label)}<input aria-label="{e(label)}" name="{e(name)}" value="{e(value if value is not None else "")}" {"required" if required else ""}></label>'
 
@@ -34,7 +39,7 @@ def explain(record):
                  f' · {share:.2f}% of the approved week.</p><p>Expected duration: {e(a["duration_lower_s"])}–{e(a["duration_upper_s"])} seconds, including {e(a["rest_s"])} seconds of explicit rest. '
                  f'Work blocks: {amount(a["work_m"])}; other running: {amount(a["easy_m"])}.</p>'
                  f'<p>Prior 30-day maximum: {e(spike["denominator_m"]) if spike["denominator_m"] is not None else "not established"} m. '
-                 f'{e(spike["status"])}. Ratio: {e(spike["ratio"]) if spike["ratio"] is not None else "unavailable"}. {e(spike["warning"].replace("_", " ").capitalize())}.</p>'
+                 f'{e(spike["status"])}. Ratio: {compact(spike["ratio"]) if spike["ratio"] is not None else "unavailable"}. {e(spike["warning"].replace("_", " ").capitalize())}.</p>'
                  '<p>This comparison does not estimate injury probability or certify safety. A larger observed maximum may be missing when the census is incomplete.</p>'
                  f'<p>Planned purpose: {e(item["primary"])}. Completed classification: UNKNOWN. Tags: {e(", ".join(item["tags"]) or "none")}. '
                  'A benchmark tag never proves maximal effort or joins interval repetitions.</p>')
@@ -45,9 +50,9 @@ def explain(record):
                      f'<td>{dose["min_m"]}–{dose["max_m"]}</td><td>{"Yes" if original["protected"] or original["kind"] == "WORK" else "No"}</td><td>{e(original["rest_after_s"])}</td></tr>')
         body += '</tbody></table></div>'
         if item.get("score"):
-            body += '<h4>Long-run score</h4><p>Lower is preferred under this explicitly supplied provisional policy.</p><dl>'
+            body += '<h4>Long-run score</h4><p>Lower is preferred under this explicitly supplied provisional policy. Display values are rounded; the exact calculation is retained below.</p><dl>'
             for key, term in item["score"]["components"].items():
-                body += f'<dt>{e(key.title())}</dt><dd>{e(term["weighted"]["value"] if term["weighted"] else "Omitted: unknown history")}; weight {e(term["weight"])}, normalization {e(term["normalization"])}.</dd>'
+                body += f'<dt>{e(key.title())}</dt><dd>{compact(term["weighted"]["value"]) if term["weighted"] else "Omitted: unknown history"}; weight {compact(term["weight"])}, normalization {compact(term["normalization"])}.</dd>'
             body += '</dl>' + detail("Exact score and duration-pressure formula", item["score"])
         body += detail("Individual time window and exposure evidence", {"fit": item["time_fit"], "exposure": spike}) + '</article>'
     rejected = result.get("rejected", [])
@@ -190,5 +195,5 @@ def page(week, state, record, template_rows, *, historical=False):
         body += '</fieldset><fieldset><legend>Save review</legend>' + text("Decided by","actor",required=True) + text("Decision reason","reason",required=True)
         body += '<label>Review note<textarea name="note">'+e(s.get("note",""))+'</textarea></label><button type="submit">Prepare workout review</button><p role="status"></p></fieldset></form>'+SCRIPT
     body += '<h2>Saved history</h2><ul>'+''.join(f'<li><a href="/workout-candidates?week={week}&version={r["id"]}">Review {r["revision"]}</a> · <a href="/api/workout-candidates/weeks/{week}/versions/{r["id"]}/replay">Check frozen replay</a></li>' for r in state["versions"])+ '</ul>'
-    body += '<style>textarea{display:block;box-sizing:border-box;max-width:100%;width:36rem;min-height:5rem;font:inherit} fieldset{margin:1rem 0} fieldset>p{flex-basis:100%}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}[data-template]{width:100%} [data-template] input[type=checkbox]{display:inline} article{border-top:1px solid #bccbc2;padding-top:.5rem}</style>'
+    body += '<style>textarea{display:block;box-sizing:border-box;max-width:100%;width:36rem;min-height:5rem;font:inherit} fieldset{margin:1rem 0} fieldset>p{flex-basis:100%}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}[data-template]{width:100%} [data-template] input[type=checkbox]{display:inline} article{border-top:1px solid #bccbc2;padding-top:.5rem}article table{min-width:36rem}article th,article td{white-space:nowrap}</style>'
     return views.page("Workout candidates",body)
