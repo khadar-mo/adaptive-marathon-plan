@@ -94,4 +94,7 @@ async def test_frozen_g5_baseline_and_contradictory_device_report(history):
         assert result['wellness_evidence'][0]['frozen_g5_stream']==source
         assert result['wellness_evidence'][0]['days'][0]['g5_descriptor']['robust_deviation']['mad']=='0'
         assert result['runner_reports'][0]['state']=='ORDINARY'
+        page=await client.get('/readiness',params={'snapshot_id':snap['id'],'week':WEEK,'policy_version':'fixture-readiness-v1'})
+        assert page.status_code==200 and 'Readiness: MIXED' in page.text
+        assert '8.000000000000000000008' in page.text and 'Baseline median' in page.text and 'MAD' in page.text
         assert (await client.get('/api/snapshots/'+snap['id'])).json()==original

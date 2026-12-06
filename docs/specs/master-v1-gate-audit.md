@@ -342,3 +342,23 @@ The first runnable version passed independent existing-input API checks. A later
 ## Fitness snapshots and validation — issue #32
 
 The G6 API and dashboard freeze eligible inputs, source/configuration selections, completed-run actuals, dated coverage and calibrated intensity. The scheduled update records explained changes, while a separate ledger appends frozen forecasts, observed benchmarks and identity exclusions. Replays and walk-forward reconstructions use explicit cutoffs. Prospective performance and physiological validity remain unestablished. The runner confirmed ten matching original-file and highlighted-trace reviews on 26 November 2026 for the project G0–G2 manual gate. This project-level result is distinct from per-source verification and predictive authority. See the [ten-item G6 acceptance report](g6-acceptance.md).
+
+## Scoped readiness interpretation — issue #52
+
+The G6 inspector now links to a read-only interpretation of a saved snapshot for
+one target week or completed run. Five provisional states preserve subjective
+reports separately from compatible G5 wellness streams and expose source versions,
+T/K, observed days, MAD/epsilon and exclusions. Explicit immutable policies define
+ordinary and concerning rating ranges, adverse direction, freshness and persistence.
+Unspecified personal thresholds stay unknown. Applicable explicit pain or illness
+takes priority; text is not guessed into a medical classification.
+
+An early independent normal-HTTP check found that a current illness could otherwise
+propagate to a distant week. The corrected target-relative lookback was retested:
+a November 25 synthetic illness applies to its November 23 week and completed-run
+scope, while the distant March 8 week is UNKNOWN. Exact targeted pre-week reports,
+late corrections, immutable classification retries and old replay also passed.
+The [ten-item readiness acceptance report](readiness-acceptance.md) records the
+synthetic API and actual Chromium precision, keyboard and responsive checks.
+This supplies interpretation for #21 and #24; it does not complete their decisions,
+change distance or schedules, record athlete approval, or establish clinical validity.

@@ -8,7 +8,7 @@ from fastapi.responses import HTMLResponse
 import context_data
 from context_web import bounded_body
 from fitness_web import call
-from fitness_views import details, e, field, link, table
+from fitness_views import details, e, field, link
 import fm_snapshots
 import readiness
 import views
@@ -57,20 +57,48 @@ def replay(request: Request, identity: str = Path(pattern=r"^[a-f0-9]{64}$")):
     return call(readiness.replay, request.app.state.store, identity)
 
 
+def facts(items):
+    return '<dl class="readiness-facts">' + ''.join('<div><dt>' + e(label) + '</dt><dd>' + e(value if value is not None else 'Unknown') + '</dd></div>' for label,value in items) + '</dl>'
+
+
 def evidence(result):
     text = '<h2>Readiness: ' + e(result["state"]) + '</h2><p>' + e(result["reason"]) + '</p>'
     text += '<p>Policy ' + e(result["policy"]["version"]) + ' · ' + e(result["policy_time_basis"]) + '</p>'
-    text += table(["Snapshot", "Event cutoff T", "Knowledge cutoff K", "Target"], [[e(result["snapshot_id"]), e(result["event_cutoff"]), e(result["knowledge_cutoff"]), e(result["scope"])]] )
+    scope = result['scope']
+    target = 'Completed run ' + str(scope['activity_id']) if scope['activity_id'] else 'Week beginning ' + scope['week']
+    text += facts([('Target', target), ('Event cutoff T',result['event_cutoff']), ('Knowledge cutoff K',result['knowledge_cutoff']),
+                   ('Target reference time',scope['target_reference_time']), ('Snapshot',result['snapshot_id'])])
+    text += details('Target applicability and lookback policy',scope)
     if result["state"] == "PAIN_OR_ILLNESS_REVIEW":
         text += '<p>Review the reported pain or illness. This result does not clear demanding exercise; seek appropriate professional advice for concerning symptoms.</p>'
-    text += '<h3>Runner reports</h3>' + table(["Source / ID", "Target", "Report time", "Known at", "Applicable", "Interpretation / reasons"], [
-        [e(r["record"]["source"] + ' / ' + r["record"]["source_id"]), e(r["record"].get("week") or r["record"].get("activity_id")),
-         e(r["record"]["reported_at"]), e(r["record"]["known_at"]), e(r["applicable"]), e(r["state"] + ' · ' + ', '.join(r["reasons"]))]
-        for r in result["runner_reports"]])
-    text += '<h3>Compatible wellness evidence</h3>' + table(["Metric / source / unit", "State", "Days", "Baseline / MAD / z", "Rule"], [
-        [e(r["rule"]["stream"]["metric"] + ' / ' + r["rule"]["stream"]["source"] + ' / ' + r["rule"]["stream"]["unit"]), e(r["state"]),
-         e(', '.join(d["local_date"] for d in r["days"])),
-         e([{ "baseline":d["g5_descriptor"]["baseline"], "observed_days":d["g5_descriptor"]["observed_days"], **d["g5_descriptor"]["robust_deviation"]} for d in r["days"]]), e(r["rule"])] for r in result["wellness_evidence"]])
+    text += '<h3>Runner reports</h3>'
+    for row in result['runner_reports']:
+        record = row['record']
+        target = 'Week beginning ' + record['week'] if record.get('week') else 'Completed run ' + str(record['activity_id'])
+        text += '<section class="readiness-report"><h4>' + e(record['source'] + ' / ' + record['source_id']) + '</h4>'
+        text += facts([('Interpretation',row['state']),('Applies to this target','Yes' if row['applicable'] else 'No'),
+                       ('Report target',target),('Reported at',record['reported_at']),('Known at',record['known_at'])])
+        text += '<ul>' + ''.join('<li>' + e(s.get('field',s.get('kind'))) + ': ' + e(s.get('value',s.get('basis'))) +
+                                (' · '+e(s['scale_version']) if 'scale_version' in s else '') + '</li>' for s in row['signals']) + '</ul>'
+        if row['reasons']:
+            text += '<p>' + e(' · '.join(row['reasons'])) + '</p>'
+        text += '</section>'
+    if not result['runner_reports']:
+        text += '<p>No runner reports in this frozen snapshot.</p>'
+    text += '<h3>Compatible wellness evidence</h3>'
+    for row in result['wellness_evidence']:
+        stream = row['rule']['stream']
+        text += '<section class="readiness-report"><h4>' + e(stream['metric'] + ' · ' + stream['source'] + ' · ' + stream['unit']) + '</h4><p>' + e(row['state']) + '</p>'
+        for day in row['days']:
+            descriptor = day['g5_descriptor']; robust = descriptor['robust_deviation']
+            text += facts([('Local date',day['local_date']),('Daily interpretation',day['level']),('Current value',descriptor['current']),
+                           ('Baseline median',descriptor['baseline']),('Observed baseline days',descriptor['observed_days']),
+                           ('MAD',robust['mad']),('Descriptive deviation',robust['value']),('Basis',day['reason'])])
+        if row['reasons']:
+            text += '<p>' + e(' · '.join(row['reasons'])) + '</p>'
+        text += details('Compatible stream and explicit threshold · '+row['rule']['id'],row['rule']) + '</section>'
+    if not result['wellness_evidence']:
+        text += '<p>No wellness interpretation rules are configured. Supplied streams remain available in the evidence below.</p>'
     text += '<h3>Missingness and limitations</h3><ul>' + ''.join('<li>' + e(note) + '</li>' for note in result["limitations"]) + '</ul>'
     for title, data in (("Missing evidence", result["missingness"]), ("Persistence proof", result["persistence"]),
                         ("Runner values, scales and source versions", result["runner_reports"]),
@@ -82,7 +110,7 @@ def evidence(result):
     return text
 
 
-STYLE = '<style>textarea{box-sizing:border-box;width:100%;font:inherit}form{margin:1rem 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}td{vertical-align:top}form>label{margin-top:.7rem}</style>'
+STYLE = '<style>textarea{box-sizing:border-box;width:100%;font:inherit}form{margin:1rem 0}pre{white-space:pre-wrap;overflow-wrap:anywhere}form>label{margin-top:.7rem}.readiness-facts>div{padding:.25rem 0}.readiness-report{border-top:1px solid #bccbc2;padding:.5rem 0}h4{margin:.7rem 0}</style>'
 
 
 @router.get("/readiness", response_class=HTMLResponse)
