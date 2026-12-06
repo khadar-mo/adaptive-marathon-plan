@@ -8,12 +8,18 @@ from fastapi.responses import HTMLResponse
 import context_data
 from context_web import bounded_body
 from fitness_web import call
-from fitness_views import details, e, field, link, select, table
+from fitness_views import details, e, field, link, table
 import fm_snapshots
 import readiness
 import views
 
 router = APIRouter()
+
+
+def select(name, label, options, selected):
+    items = ''.join('<option value="' + e(value) + '"' + (' selected' if value == selected else '') + '>' + e(text) + '</option>' for value,text in options)
+    identity = 'readiness-' + name
+    return '<label for="' + identity + '">' + e(label) + '</label><select id="' + identity + '" name="' + e(name) + '">' + items + '</select>'
 
 
 def choice(identity, policy, week, activity):

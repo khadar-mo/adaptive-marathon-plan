@@ -125,7 +125,7 @@ class Request(fi.Model):
 
 
 def code_hash():
-    return hashlib.sha256(Path(__file__).read_bytes() + fitness.code_hash().encode()).hexdigest()
+    return hashlib.sha256(Path(__file__).read_bytes() + fitness.code_hash().encode() + Path(context.__file__).read_bytes()).hexdigest()
 
 
 def policy(db, version):
@@ -292,7 +292,8 @@ def wellness_evidence(snapshot, bundle, cfg, scope_info):
                 if day == today:
                     descriptor = found
                 else:
-                    if bundle["g5"]["code_sha256"] != fitness.code_hash():
+                    if (bundle["g5"]["code_sha256"] != fitness.code_hash()
+                            or bundle["g5"]["upstream"]["context"] != fitness.upstream_versions()["context"]):
                         result["reasons"].append("DAILY_RECOMPUTATION_REQUIRES_RECORDED_G5_CODE")
                         break
                     # This anchor selects a calendar day, never an observation instant.
