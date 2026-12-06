@@ -41,6 +41,8 @@ from workout_web import router as workout_router
 from runner_settings_web import router as settings_router
 from workout_template_web import router as template_router
 from planner_web import router as planner_router
+import planner_refresh
+from planner_refresh_web import router as planner_refresh_router
 from calendar_fit_web import router as calendar_fit_router
 
 
@@ -56,12 +58,18 @@ async def lifespan(app):
         # Keep /health reachable when storage is unreadable.
         pass
     task = asyncio.create_task(validation_refresh.run(app.state.store))
+    planner_task = asyncio.create_task(planner_refresh.run(app.state.store))
     try:
         yield
     finally:
         task.cancel()
+        planner_task.cancel()
         try:
             await task
+        except asyncio.CancelledError:
+            pass
+        try:
+            await planner_task
         except asyncio.CancelledError:
             pass
 
@@ -78,6 +86,7 @@ app.include_router(workout_router)
 app.include_router(settings_router)
 app.include_router(template_router)
 app.include_router(planner_router)
+app.include_router(planner_refresh_router)
 app.include_router(calendar_fit_router)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 effort_api.register(app)
