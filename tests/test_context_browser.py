@@ -43,6 +43,10 @@ def test_context_desktop_mobile_keyboard_import_and_corrections(tmp_path):
             for label,value in [('Scale version','symptom-0-5-v1'),('Scale name','Synthetic symptom scale'),('Scale minimum','0'),('Scale maximum','5'),('Scale unit','rating'),('Scale description','User-defined amount of named symptom')]:
                 form.get_by_label(label,exact=True).fill(value)
             form.get_by_role('button',name='Save rating scale').click()
+            # Saving navigates to the same URL. Wait for this immutable scale in
+            # the replacement page before opening and editing the next form.
+            expect(page.locator('form[data-kind=post_run] option[value="symptom-0-5-v1"]').first).to_have_text(
+                'Synthetic symptom scale · symptom-0-5-v1')
             page.get_by_text('Post-run check-in',exact=True).first.click()
             form=page.locator('form[data-kind=post_run]')
             for label,value in [('Source record ID','browser-feedback'),('Report timestamp','2026-10-25T13:00:00Z'),('Canonical activity ID','1'),('RPE','4.5'),('Pain location','left calf'),('Pain / discomfort','reported discomfort')]:
