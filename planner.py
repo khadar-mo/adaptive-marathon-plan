@@ -233,9 +233,9 @@ def uncertainties(facts):
     if snapshot["freshness"]["state"] == "STALE":
         add("STALE_SNAPSHOT", snapshot["header"]["id"], "A later saved snapshot exists. This revision retains the selected evidence.")
     add("NO_MEDICAL_CLEARANCE", snapshot["header"]["id"], "Recovery and feedback remain context with missingness; this plan does not certify safety or resolution of pain or illness.")
-    return {"schema_version": "uncertainty-ledger-v1", "items": issues,
-            "fitness_missingness": snapshot["quality"], "snapshot_freshness": snapshot["freshness"],
-            "version_id": digest(issues)}
+    ledger = {"schema_version": "uncertainty-ledger-v1", "items": issues,
+              "fitness_missingness": snapshot["quality"], "snapshot_freshness": snapshot["freshness"]}
+    return {**ledger, "version_id": digest(ledger)}
 
 
 def reduce(week, prior, event, facts, event_id, at):

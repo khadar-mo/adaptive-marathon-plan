@@ -336,3 +336,22 @@ async def test_old_complete_weeks_use_frozen_history_beyond_display_window(histo
         assert (await client.get(f'/api/planner/snapshots/{snap["id"]}/weeks/2026-06-01')).json() == old["accounting"]
         unknown = await event(client, proposal(snap,request_id="unknown-june"), base="/api/planner/weeks/2026-06-08")
         assert unknown["completed_m"] is None and not unknown["accounting"]["closed_week_complete"]
+
+
+async def test_uncertainty_revision_identifies_freshness_as_well_as_warning_list(history, monkeypatch):
+    from datetime import timedelta
+    import availability
+    from workload_inputs import stamp
+    async with server() as client:
+        snap = await capture(client)
+        initial = await event(client, proposal(snap))
+        before = initial["uncertainty"]
+        later = (stamp(initial["created_at"]) + timedelta(hours=1)).isoformat()
+        monkeypatch.setattr(availability, "now", lambda: later)
+        refreshed = await event(client, {"action":"REFRESH", "request_id":"older-evidence", "expected_revision":initial["version_id"],
+                                         "actor":"runner", "reason":"Retain the source with its updated age", "snapshot_id":snap["id"]})
+        after = refreshed["uncertainty"]
+        assert after["items"] == before["items"]
+        assert after["snapshot_freshness"]["age_seconds"] != before["snapshot_freshness"]["age_seconds"]
+        assert after["version_id"] != before["version_id"]
+        assert (await client.get(BASE + "/versions/" + initial["version_id"])).json()["uncertainty"] == before
