@@ -145,8 +145,13 @@ def frozen_projection(db, facts, week):
             spans.append(record)
     gaps = [r for r in snapshot['planner']['processing_gaps']
             if workload_processing.affects(r,(start,end,True,False),'START',wi.stamp(snapshot['header']['event_cutoff']))]
-    relevant = context_for_week(bundle['g5']['context_records'],snapshot['planner']['actuals'],week)
-    uncertain = [r for r in bundle['uncertain_context'] if context_for_week([r['record']],snapshot['planner']['actuals'],week)]
+    # Additional raw exports can cite the same immutable context version. Keep
+    # those citations in G6, but do not treat redelivery as a changed runner input.
+    def context_value(record):
+        return {k:v for k,v in record.items() if k != 'sources'}
+    relevant = [context_value(r) for r in context_for_week(bundle['g5']['context_records'],snapshot['planner']['actuals'],week)]
+    uncertain = [{**r,'record':context_value(r['record'])} for r in bundle['uncertain_context']
+                 if context_for_week([r['record']],snapshot['planner']['actuals'],week)]
     # Prior running evidence can inform a later week's fitness; later performances
     # cannot rewrite an earlier week's inputs. Use saved evidence, not age/capture
     # coordinates or a newly calculated physiological estimate.
@@ -234,6 +239,7 @@ def process_in_db(db, store, sources, snapshot_id, at):
         old_inputs = frozen_projection(db,before,week)
         after, changed, status = prior, False, 'NO_RELEVANT_INPUT'
         projection = old_inputs
+        compared_snapshot = prior['snapshot_id']
         if prior['status']=='COMPLETED':
             status='CLOSED_OUTCOME_PRESERVED'
         elif relevant:
@@ -247,6 +253,7 @@ def process_in_db(db, store, sources, snapshot_id, at):
                    'goal_version':None if 'goal' in settings else prior['source_versions']['goal'],
                    'preferences_version':None if 'preferences' in settings else prior['source_versions']['preferences']}
             facts = planner.context(db,week,planner.Refresh.model_validate(raw),at)
+            compared_snapshot = facts['snapshot']['header']['id']
             if wi.stamp(facts['snapshot']['header']['event_cutoff']) < wi.stamp(before['snapshot']['header']['event_cutoff']):
                 status='NEWER_EXPLICIT_SNAPSHOT_PRESERVED'
             else:
@@ -263,7 +270,7 @@ def process_in_db(db, store, sources, snapshot_id, at):
                  'status':status,'material_change':changed,'before_revision':prior['version_id'],'after_revision':after['version_id'],
                  'before_input_hash':wi.digest(old_inputs),'after_input_hash':wi.digest(projection),
                  'changed_components':[key for key in old_inputs if old_inputs[key] != projection[key]],
-                 'snapshot_id':after['snapshot_id'],'processed_at':at,
+                 'snapshot_id':after['snapshot_id'],'compared_snapshot_id':compared_snapshot,'processed_at':at,
                  'handler_inputs':{'version':'planner-input-handler-v1','plan_revision':after['version_id'],
                                    'source_ids':[s['id'] for s in relevant],'policy_status':'NO_PRESCRIPTION_HANDLER',
                                    'handlers':['P4','P5','P6'] if changed else []}}

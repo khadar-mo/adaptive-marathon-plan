@@ -300,3 +300,25 @@ async def test_known_source_capture_then_recapture_does_not_invent_fitness_chang
         result=await process(client)
         assert result['handlings'][0]['status']=='NO_OP'
         assert await latest(client)==current
+
+
+async def test_context_redelivery_with_new_raw_citation_is_not_a_material_change(history):
+    async with server() as client:
+        await initial(client)
+        raw=fit()
+        await upload(client,('first.fit',raw))
+        value=report(kind='preweek',activity_id=None,week=WEEK,source_id='same-report',reported_at='2026-10-25T18:00:00Z')
+        first=await enter(client,value)
+        await process(client)
+        current=await latest(client)
+        response=await client.post('/api/context/records',content=json.dumps(value,indent=4),headers={'Content-Type':'application/json'})
+        assert response.status_code==200,response.text
+        second=response.json()
+        assert first['records'][0]['version_id']==second['records'][0]['version_id']
+        # The second raw export remains provenance, not a new runner decision.
+        context=(await client.get('/api/context/records/'+first['records'][0]['record_id'])).json()
+        assert len(context['versions'])==1 and len(context['versions'][0]['sources'])==2
+        await upload(client,('renamed.fit',raw))
+        result=await process(client)
+        assert await latest(client)==current
+        assert result['handlings'][0]['status']=='NO_OP'
