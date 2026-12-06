@@ -1,5 +1,6 @@
 """Review saved history, choose a starting target, and preserve every decision."""
 import json
+from decimal import Decimal
 from uuid import uuid4
 
 from availability_web import e
@@ -11,7 +12,7 @@ def form(url, label, fields, event):
     return (f'<form class="baseline-form" action="{url}" data-event="{e(json.dumps(event))}">'
             f'<fieldset><legend>{e(label)}</legend>{fields}'
             '<label>Decided by<input name="actor" maxlength="100" required></label>'
-            '<label>Decision reason<textarea name="reason" maxlength="8000" required></textarea></label>'
+            '<label>Decision reason<textarea name="reason" aria-label="Decision reason" maxlength="8000" required></textarea></label>'
             f'<button type="submit">{e(label)}</button><p role="status"></p></fieldset></form>')
 
 
@@ -20,11 +21,11 @@ def evidence(record):
     body = (f'<section id="baseline-record" data-version="{record["version_id"]}"><h2>Saved proposal {record["revision"]}</h2>'
             f'<p><strong>{e(a["status"])}</strong>. {e(a["limitations"])}</p>'
             '<dl class="totals">' + ''.join(f'<div><dt>{label}</dt><dd>{e(value)}</dd></div>' for label, value in (
-                ("Recent median", a["recent_baseline_m"] + " m" if a["recent_baseline_m"] is not None else "Insufficient history"),
+                ("Recent median", f'{Decimal(a["recent_baseline_m"]):,} m' if a["recent_baseline_m"] is not None else "Insufficient history"),
                 ("Historical sustained median", amount(a["historical_sustained_m"])),
                 ("Formula proposal", amount(a["proposed_m"])), ("History reclaim alpha", record["configuration"]["alpha"]))) + '</dl>'
             '<h3>The preceding four calendar weeks</h3><p>Only closed weeks with complete START-based coverage and distance measurements enter the median. '
-            'Missing weeks are never zero or backfilled from older weeks.</p><div class="table-wrap"><table>'
+            'Missing weeks are never zero or backfilled from older weeks. On a small screen, scroll the table sideways.</p><div class="table-wrap"><table>'
             '<thead><tr><th>Monday</th><th>Eligible</th><th>Completed</th><th>Known subtotal</th><th>Observed runs</th><th>Longest observed</th></tr></thead><tbody>')
     for row in a["recent_weeks"]:
         body += (f'<tr><th><a href="{row["source_url"]}">{row["week"]}</a></th><td>{"Yes" if row["closed_week_complete"] else e(row["completeness"]) + " · " + e(row["week_state"])}</td>'
@@ -41,7 +42,8 @@ def evidence(record):
              '<h3>Review reasons and recovery context</h3><ul>' + ''.join(f'<li>{e(reason)}</li>' for reason in a["review_reasons"]) + '</ul>')
     if record["submitted"]["review_reason"]:
         body += f'<p>Runner review reason: {e(record["submitted"]["review_reason"])}</p>'
-    body += '<p>' + e(a["context_policy"]) + ' Missing reports never mean recovered. If recent running is unrepresentative, review the recent-median choice alongside an entered alternative or add the missing evidence.</p>'
+    body += ('<p>' + e(a["context_policy"]) + ' Recorded attention retains its date and target; it is not a current readiness classification. Missing reports never mean recovered. If recent running is unrepresentative, review the recent-median choice alongside an entered alternative or add the missing evidence.</p>'
+             f'<p><a href="/readiness?snapshot_id={record["snapshot_id"]}&week={record["week"]}">Inspect readiness for this week</a> using its separate stated policy.</p>')
     if a["status"] == "BASELINE_INSUFFICIENT":
         body += '<p><strong>No inferred target can be approved.</strong> <a href="/imports">Add missing runs</a> and <a href="/workload">review the running census</a>, then save a new snapshot; or enter a starting target and its reason below. Manual approval does not make the missing history complete.</p>'
     body += '<h3>Recent longest runs and time on feet</h3><ul>'
@@ -74,6 +76,9 @@ document.querySelectorAll('.baseline-form').forEach(form => form.addEventListene
       if (target && (!/^\\d+$/.test(target) || !Number.isSafeInteger(Number(target)))) throw new Error('Enter a nonnegative whole-metre target.');
       body.manual_target_m = target ? Number(target) : null;
       body.manual_target_reason = data.get('manual_target_reason') || null;
+      if (data.has('use_current_runner_inputs')) {
+        body.goal_version = null; body.preferences_version = null; body.availability_version = null;
+      }
     } else {
       body.confirm = data.get('confirm') === 'on';
       if (body.action === 'APPROVE_TARGET') body.option_id = data.get('option_id');
@@ -101,6 +106,7 @@ def page(week, state, record, snapshots, *, historical=False):
                      ("Original approved target",plan["original_approved_m"]),("Current approved target",plan["active_approved_m"]),
                      ("Completed running",plan["completed_m"]),("Remaining distance",plan["remaining_m"])))
                  + f'</dl><p>{e(plan["status"])} · activation {e(plan["activation_status"])}. Target approval is separate from demonstrating a feasible schedule.</p>'
+                 + detail("Snapshot age and newer evidence", plan["snapshot"]["freshness"])
                  + detail("Approval and decision evidence", {"approvals":plan["approvals"],"last_decision":plan["decision"]}) + '</section>')
     if historical:
         body += f'<p>Historical baseline inputs are read only. Target totals above are the current week. <a href="/baseline?week={week}">Open current baseline review</a>.</p>'
@@ -109,6 +115,7 @@ def page(week, state, record, snapshots, *, historical=False):
         matched = record and proposal and record["candidate_id"] == proposal["candidate_id"]
         if matched:
             body += f'<p id="baseline-decision">Candidate decision: <strong>{e(proposal["status"])}</strong>.</p>'
+            body += '<ul>' + ''.join(f'<li>{e(option["label"])}: <strong>{amount(option["target_m"])}</strong>.</li>' for option in proposal["options"]) + '</ul>'
         elif record and record["candidate_id"]:
             body += '<p>This baseline candidate was superseded by another planner revision. Prepare it again against the current inputs before deciding.</p>'
         if matched and proposal["status"] == "PENDING_APPROVAL":
@@ -125,14 +132,18 @@ def page(week, state, record, snapshots, *, historical=False):
             chosen = record["snapshot_id"] if record else snapshots[0]["id"]
             options = ''.join(f'<option value="{r["id"]}"{" selected" if r["id"] == chosen else ""}>T {e(r["event_cutoff"])} · K {e(r["knowledge_cutoff"])} · {e(r["kind"])}</option>' for r in snapshots)
             fields = '<label>Saved FitnessSnapshot<select name="snapshot_id" aria-label="Saved FitnessSnapshot">' + options + '</select></label>'
+            if record:
+                fields += '<label><input type="checkbox" name="use_current_runner_inputs"> Use current saved goal, preferences and availability</label><p>Otherwise retain the exact runner input versions from this review.</p>'
+                if record["source_versions"]["availability"] is None:
+                    fields += '<p>This review had no saved availability. A new review will include any calendar now saved for this week.</p>'
             fields += (f'<label>History reclaim alpha<input type="text" inputmode="decimal" name="alpha" maxlength="200" value="{e(value["alpha"])}" required></label>'
                        '<p>Exact decimal from 0 to 1. Default 0 uses recent mileage. A positive value does not apply until explicitly chosen and approved.</p>'
                        f'<label>Consistency lookback (calendar weeks)<input type="number" name="consistency_lookback_weeks" min="1" max="520" step="1" value="{value["consistency_lookback_weeks"]}" required></label>'
                        '<p>The descriptive consistency window defaults to four weeks. Changing it never changes the fixed four-week baseline gate.</p>'
-                       f'<label>Review note<textarea name="note" maxlength="8000">{e(value["note"])}</textarea></label>'
-                       f'<label>Conflicting evidence or recent restart (optional)<textarea name="review_reason" maxlength="8000">{e(value["review_reason"] or "")}</textarea></label>'
+                       f'<label>Review note<textarea name="note" aria-label="Review note" maxlength="8000">{e(value["note"])}</textarea></label>'
+                       f'<label>Conflicting evidence or recent restart (optional)<textarea name="review_reason" aria-label="Conflicting evidence or recent restart (optional)" maxlength="8000">{e(value["review_reason"] or "")}</textarea></label>'
                        f'<label>Alternative starting target (whole metres, optional)<input type="text" inputmode="numeric" name="manual_target_m" value="{value["manual_target_m"] if value["manual_target_m"] is not None else ""}"></label>'
-                       f'<label>Reason for the entered target<textarea name="manual_target_reason" maxlength="8000">{e(value["manual_target_reason"] or "")}</textarea></label>'
+                       f'<label>Reason for the entered target<textarea name="manual_target_reason" aria-label="Reason for the entered target" maxlength="8000">{e(value["manual_target_reason"] or "")}</textarea></label>'
                        '<p>Manual targets preserve the exact entered whole metres. Entering a target prepares a choice; it does not approve it.</p>')
             event = {"request_id":str(uuid4()),"expected_revision":plan["version_id"] if plan else None,
                      "expected_baseline":state["current"]["version_id"] if state["current"] else None}
@@ -142,4 +153,4 @@ def page(week, state, record, snapshots, *, historical=False):
         else:
             body += '<p><a href="/validation">Save a FitnessSnapshot</a> to begin a review. Missing evidence will remain explicit.</p>'
     body += '<h2>Baseline history</h2><ul>' + ''.join(f'<li><a href="/baseline?week={week}&version={r["id"]}">Proposal {r["revision"]}</a> · <a href="/api/baseline/weeks/{week}/versions/{r["id"]}/replay">Replay calculation</a></li>' for r in state["versions"]) + '</ul>'
-    return views.page("Starting weekly distance", '<style>textarea{font:inherit;max-width:100%;box-sizing:border-box}fieldset p{flex-basis:100%}</style>' + body + SCRIPT)
+    return views.page("Starting weekly distance", '<style>textarea{display:block;font:inherit;max-width:100%;width:100%;box-sizing:border-box}.baseline-form label:has(textarea),.baseline-form fieldset p{flex-basis:100%}.table-wrap table{min-width:44rem}.table-wrap th,.table-wrap td{white-space:nowrap}</style>' + body + SCRIPT)

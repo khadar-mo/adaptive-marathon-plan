@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
-from availability_web import invalid, reject_constant, unique_object
+from availability_web import reject_constant, unique_object
 import baseline
 import baseline_views
 import fm_snapshots

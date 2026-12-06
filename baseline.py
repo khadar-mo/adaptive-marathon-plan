@@ -1,5 +1,5 @@
 """P1: provisional starting targets from a frozen G6 history, never passive approval."""
-from datetime import date, timedelta
+from datetime import timedelta
 from decimal import Decimal, localcontext
 import json
 from statistics import median
@@ -246,5 +246,6 @@ def replay(store, week, identity):
         analysis = analyze(snapshot, week, record["configuration"])
         options, provenance = choices(analysis, event)
         same = (analysis == record["analysis"] and options == record["options"] and provenance == record["option_provenance"]
-                and configuration(event) == record["configuration"])
+                and configuration(event) == record["configuration"]
+                and digest({key: value for key, value in record.items() if key != "version_id"}) == identity)
     return {"version_id": identity, "status": "IDENTICAL" if same else "MISMATCH"}
