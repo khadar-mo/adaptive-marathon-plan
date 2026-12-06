@@ -40,7 +40,7 @@ features; it does not establish compliance with the new granular gates.
 | G5 — Contextual state | NOT_STARTED | Activity HR/GPS presence only; no contextual model | Separate capability, endurance, recovery and uncertainty evidence | Accepted fitness inputs; wellness/feedback where available |
 | G6 — Validation/snapshots | SOFTWARE_IMPLEMENTED | Immutable T/K/C snapshots, scheduled forecasts, qualified holdouts and a common error ledger | Prospective personal validation remains open | G0–G5 and dated G1 source history |
 | P0 — FitnessSnapshot adapter | SOFTWARE_IMPLEMENTED | Real G6 adapter, exact START-week accounting, immutable decisions and explicit target approval primitives | Independent final review/CI; no scheduler or baseline dose policy | G6, dated G1/G3 evidence, #38 and #46 |
-| P1 — Starting volume approval | NOT_STARTED | No volume proposals/approvals | History-based baseline proposal and recorded approval | P0 and usable history |
+| P1 — Starting volume approval | SOFTWARE_IMPLEMENTED | Frozen four-calendar-week baseline, historical sustained windows, explicit manual/approval/rejection paths, immutable option ledger | Final independent review/CI; real runner approval and prospective coaching validation remain separate | Merged P0; usable history or explicit runner-entered target |
 | P2 — Weekly progression | NOT_STARTED | No progression decisions | Versioned progression policy and history decisions | P1 and approved targets |
 | P3 — Workout candidates | NOT_STARTED | Source sport tags are displayed; no workout classification/selection | Long-run/quality/easy candidates with exact distance and evidence | P0–P2 |
 | P4 — Flexible scheduling | NOT_STARTED | No availability or schedule model | Exact approved mileage preservation, feasible placement or explicit CONFLICT | Approved targets and P3 candidates |
@@ -391,3 +391,23 @@ inputs and an expected revision. It applies none of their policy and grants no
 target approval, warning override, medical clearance or schedule activation.
 See the [ten-item acceptance and integration contract](planner-refresh-acceptance.md)
 for the full evidence; final independent review and CI remain recorded on the PR.
+
+## Starting-volume proposals — issue #20
+
+P1 calculates a provisional median from at least three complete closed weeks in
+the preceding four calendar weeks. It exposes excluded weeks, historical
+consecutive three-week medians throughout frozen history, consistency, longest
+runs and recovery context. Default alpha zero does not reclaim old capacity.
+Exact decimal configuration, manual alternatives and the source evidence are
+immutable. An insufficient review supplies no inferred number; a runner-entered
+target needs its own reason and separate explicit approval. Rejection, stale
+edits and retries preserve the target and event history. P0 continues to block
+activation without a validated schedule.
+
+The coordinator's first normal-HTTP checks matched an independent 42-FIT oracle,
+including June history beyond the display limit and decimal values either side
+of a half-up boundary. An isolated older-format history retained its missingness
+and sources through explicit manual approval and replay. Only aggregate results
+are recorded here. The [ten-item P1 acceptance report](p1-acceptance.md) covers
+API, real browser precision and decision checks. Human acceptance of an actual
+training dose and personal scientific validation remain open.

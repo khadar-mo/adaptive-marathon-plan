@@ -44,6 +44,8 @@ from workout_template_web import router as template_router
 from planner_web import router as planner_router
 import planner_refresh
 from planner_refresh_web import router as planner_refresh_router
+
+from baseline_web import router as baseline_router
 from calendar_fit_web import router as calendar_fit_router
 
 
@@ -89,6 +91,8 @@ app.include_router(settings_router)
 app.include_router(template_router)
 app.include_router(planner_router)
 app.include_router(planner_refresh_router)
+
+app.include_router(baseline_router)
 app.include_router(calendar_fit_router)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 effort_api.register(app)
