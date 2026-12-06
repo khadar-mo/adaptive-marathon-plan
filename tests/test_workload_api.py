@@ -6,6 +6,7 @@ import pytest
 
 import app
 import canonical
+import storage
 from fit_data import absolute_time
 from fit_fixture import START
 from runs import ConnectionProblem
@@ -25,7 +26,12 @@ def anyio_backend(): return 'asyncio'
 
 @pytest.fixture(autouse=True)
 def fixed_clock(monkeypatch):
-    monkeypatch.setattr(wi,'now',lambda:'2026-11-26T12:00:00.000000+00:00')
+    clock = lambda: '2026-11-26T12:00:00.000000+00:00'
+    # Receipts, canonical selection and provider observations must be known by
+    # the same synthetic cutoff, regardless of the real test execution date.
+    monkeypatch.setattr(wi, 'now', clock)
+    monkeypatch.setattr(canonical, 'knowledge_time', clock)
+    monkeypatch.setattr(storage, 'now', clock)
 
 
 async def get(client, **params):
