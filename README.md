@@ -411,6 +411,33 @@ revision and idempotency checks. Exact prior revisions and replay are available
 under `/api/planner/weeks/{Monday}/versions/{id}`. See the
 [P0 acceptance report and policy integration contract](docs/specs/p0-acceptance.md).
 
+## Review a starting weekly distance
+
+From **Planner**, open **Starting weekly distance**. Select a saved snapshot and
+prepare a baseline review. It lists the preceding four calendar weeks, their
+coverage, the recent median, historical three-week blocks, running frequency,
+longest runs and dated recovery context. At least three complete closed weeks
+are required; missing weeks are never backfilled or treated as rest.
+
+The default alpha of zero proposes recent habitual distance. A positive alpha
+offers a separate history-reclaim option alongside the recent median. You can
+also enter an alternative in whole metres with a reason. When history is
+insufficient, add missing evidence or explicitly choose a manual starting target;
+the missing-history explanation stays visible. Prepare, approve and reject are
+separate actions. Viewing, preparing or rejecting leaves approved targets intact.
+
+Notes and exact decimal alpha values survive later edits. Each revision retains
+its snapshot, policy, selected runner inputs and decision history. The optional
+**Use current saved goal, preferences and availability** checkbox deliberately
+reselects those inputs; otherwise edits preserve the previous selection.
+If no calendar was previously selected, the new review uses any weekly calendar
+now saved; the earlier review remains unchanged.
+
+`POST /api/baseline/weeks/{Monday}/proposals` prepares the review. Current, immutable
+versions and calculation replay are available below `/api/baseline/weeks/{Monday}`.
+Target decisions use the existing planner event API. See the
+[P1 acceptance report and API contract](docs/specs/p1-acceptance.md).
+
 ## Compare performance estimators
 
 On **Best efforts**, choose **Compare performance estimators**. Select an event

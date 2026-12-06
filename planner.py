@@ -100,6 +100,12 @@ class Approval(Event):
     confirm: Literal[True]
 
 
+class Rejection(Event):
+    action: Literal["REJECT_TARGET"]
+    candidate_id: Hash
+    confirm: Literal[True]
+
+
 class Acknowledgement(Event):
     action: Literal["ACKNOWLEDGE_WARNING"]
     warning_id: Hash
@@ -140,7 +146,7 @@ class Activation(Event):
     confirm: Literal[True]
 
 
-EVENT = TypeAdapter(Annotated[Refresh | Proposal | Approval | Acknowledgement | EditSessions | Activation,
+EVENT = TypeAdapter(Annotated[Refresh | Proposal | Approval | Rejection | Acknowledgement | EditSessions | Activation,
                               Field(discriminator="action")])
 
 
@@ -281,6 +287,15 @@ def reduce(week, prior, event, facts, event_id, at):
         proposal.update(status="APPROVED", approval_id=approval["approval_id"])
         decision.update(candidate_id=event.candidate_id, selected_option_id=event.option_id,
                         approval_id=approval["approval_id"], approval_required=True, result="TARGET_APPROVED")
+    elif isinstance(event, Rejection):
+        if not proposal or proposal["status"] != "PENDING_APPROVAL" or proposal["candidate_id"] != event.candidate_id:
+            raise Conflict("This candidate is no longer awaiting a decision. Reload the current revision.")
+        rejection = {"candidate_id": event.candidate_id, "proposal_event_id": proposal["event_id"],
+                     "actor": event.actor, "decided_at": at, "reason": event.reason, "event_id": event_id,
+                     "expected_revision": event.expected_revision, "action": "REJECT_TARGET"}
+        rejection["rejection_id"] = digest(rejection)
+        proposal.update(status="REJECTED", rejection=rejection)
+        decision.update(candidate_id=event.candidate_id, rejection_id=rejection["rejection_id"], result="TARGET_REJECTED")
     elif isinstance(event, Acknowledgement):
         warning = next((w for w in ledger["items"] if w["warning_id"] == event.warning_id), None)
         if warning is None:
@@ -343,38 +358,43 @@ def reduce(week, prior, event, facts, event_id, at):
 
 
 def save(store, week, raw):
+    with store.connect(create=True, write=True) as db:
+        return save_in_db(db, week, raw)
+
+
+def save_in_db(db, week, raw, *, at=None):
+    """Append one event inside the caller's write transaction, without committing it."""
     availability.week_bounds(week)
     event = EVENT.validate_python(raw)
     request_hash = digest({"week": week, "event": event.model_dump()})
-    with store.connect(create=True, write=True) as db:
-        for statement in SCHEMA.strip().split(";"):
-            if statement.strip():
-                db.execute(statement)
-        replay = db.execute("SELECT id,request_hash FROM planner_events WHERE request_id=?", (event.request_id,)).fetchone()
-        if replay:
-            if replay["request_hash"] != request_hash:
-                raise Conflict("This request ID already records different content.")
-            row = db.execute("SELECT payload FROM planner_revisions WHERE event_id=?", (replay["id"],)).fetchone()
-            return {"record": json.loads(row[0]), "replayed": True}
-        prior = current(db, week)
-        if event.expected_revision != (prior["version_id"] if prior else None):
-            raise Conflict("The plan changed. Reload its current revision before deciding.")
-        at = wi.utc(availability.now())
-        if isinstance(event, ContextEvent):
-            facts = context(db, week, event, at)
-        else:
-            if prior is None:
-                raise Conflict("Create a snapshot-backed candidate before making this decision.")
-            row = db.execute("SELECT inputs FROM planner_revisions WHERE id=?", (prior["version_id"],)).fetchone()
-            facts = json.loads(row[0])
-            planner_snapshot.accepted(db, prior["snapshot_id"], at)
-        sequence = prior["revision"] + 1 if prior else 1
-        event_id = digest({"week": week, "sequence": sequence, "request_hash": request_hash})
-        record = reduce(week, prior, event, facts, event_id, at)
-        db.execute("INSERT INTO planner_events VALUES (?,?,?,?,?,?,?,?)", (event_id, week, sequence, event.request_id,
-                   request_hash, at, event.expected_revision, encoded(event.model_dump())))
-        db.execute("INSERT INTO planner_revisions VALUES (?,?,?,?,?,?,?)", (record["version_id"], week, sequence,
-                   event.expected_revision, event_id, encoded(record), encoded(facts)))
+    for statement in SCHEMA.strip().split(";"):
+        if statement.strip():
+            db.execute(statement)
+    replay = db.execute("SELECT id,request_hash FROM planner_events WHERE request_id=?", (event.request_id,)).fetchone()
+    if replay:
+        if replay["request_hash"] != request_hash:
+            raise Conflict("This request ID already records different content.")
+        row = db.execute("SELECT payload FROM planner_revisions WHERE event_id=?", (replay["id"],)).fetchone()
+        return {"record": json.loads(row[0]), "replayed": True}
+    prior = current(db, week)
+    if event.expected_revision != (prior["version_id"] if prior else None):
+        raise Conflict("The plan changed. Reload its current revision before deciding.")
+    at = wi.utc(at or availability.now())
+    if isinstance(event, ContextEvent):
+        facts = context(db, week, event, at)
+    else:
+        if prior is None:
+            raise Conflict("Create a snapshot-backed candidate before making this decision.")
+        row = db.execute("SELECT inputs FROM planner_revisions WHERE id=?", (prior["version_id"],)).fetchone()
+        facts = json.loads(row[0])
+        planner_snapshot.accepted(db, prior["snapshot_id"], at)
+    sequence = prior["revision"] + 1 if prior else 1
+    event_id = digest({"week": week, "sequence": sequence, "request_hash": request_hash})
+    record = reduce(week, prior, event, facts, event_id, at)
+    db.execute("INSERT INTO planner_events VALUES (?,?,?,?,?,?,?,?)", (event_id, week, sequence, event.request_id,
+               request_hash, at, event.expected_revision, encoded(event.model_dump())))
+    db.execute("INSERT INTO planner_revisions VALUES (?,?,?,?,?,?,?)", (record["version_id"], week, sequence,
+               event.expected_revision, event_id, encoded(record), encoded(facts)))
     return {"record": record, "replayed": False}
 
 
