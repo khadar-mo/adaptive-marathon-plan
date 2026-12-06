@@ -466,6 +466,14 @@ Use `GET /api/fitness` to read the same evidence. `POST /api/fitness/capture` fr
 
 Open **Fitness snapshots and benchmarks** at `/validation` to inspect the history known at a cutoff, compare revisions, schedule a frozen forecast, and record a qualifying later result. The [snapshot and benchmark contract](docs/specs/g6-acceptance.md) describes the update, replay and scoring interfaces.
 
+Choose **Inspect readiness for this snapshot** to interpret its frozen reports and
+wellness evidence for a particular week or completed run. The read-only page shows
+the applicable state, report and measurement dates, source versions, missingness,
+baseline evidence and explicit policy. Personal thresholds and freshness remain
+unconfigured until supplied. The policy editor saves a new immutable version; it
+does not change reports or approve training. [Readiness inputs and acceptance](docs/specs/readiness-acceptance.md)
+describe the five states, target applicability, API and replay.
+
 ## Check local storage
 
 In another terminal, run `python3 runs.py health`. It calls only `GET http://127.0.0.1:8001/health`. The server opens SQLite read-only and reads its schema. A readable database, including an empty one, returns HTTP 200 and `{"status":"ok"}`. A missing, unreadable or invalid database returns 503. The CLI exits nonzero on failure. To check health before the first import, create an empty database with `python3 -c "from pathlib import Path; Path('runs.sqlite3').touch(mode=0o600)"` in the working directory.

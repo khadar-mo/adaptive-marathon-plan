@@ -343,6 +343,26 @@ The first runnable version passed independent existing-input API checks. A later
 
 The G6 API and dashboard freeze eligible inputs, source/configuration selections, completed-run actuals, dated coverage and calibrated intensity. The scheduled update records explained changes, while a separate ledger appends frozen forecasts, observed benchmarks and identity exclusions. Replays and walk-forward reconstructions use explicit cutoffs. Prospective performance and physiological validity remain unestablished. The runner confirmed ten matching original-file and highlighted-trace reviews on 26 November 2026 for the project G0–G2 manual gate. This project-level result is distinct from per-source verification and predictive authority. See the [ten-item G6 acceptance report](g6-acceptance.md).
 
+## Scoped readiness interpretation — issue #52
+
+The G6 inspector now links to a read-only interpretation of a saved snapshot for
+one target week or completed run. Five provisional states preserve subjective
+reports separately from compatible G5 wellness streams and expose source versions,
+T/K, observed days, MAD/epsilon and exclusions. Explicit immutable policies define
+ordinary and concerning rating ranges, adverse direction, freshness and persistence.
+Unspecified personal thresholds stay unknown. Applicable explicit pain or illness
+takes priority; text is not guessed into a medical classification.
+
+An early independent normal-HTTP check found that a current illness could otherwise
+propagate to a distant week. The corrected target-relative lookback was retested:
+a November 25 synthetic illness applies to its November 23 week and completed-run
+scope, while the distant March 8 week is UNKNOWN. Exact targeted pre-week reports,
+late corrections, immutable classification retries and old replay also passed.
+The [ten-item readiness acceptance report](readiness-acceptance.md) records the
+synthetic API and actual Chromium precision, keyboard and responsive checks.
+This supplies interpretation for #21 and #24; it does not complete their decisions,
+change distance or schedules, record athlete approval, or establish clinical validity.
+
 ## Planner foundation — issue #19
 
 P0 consumes the real G6 artifact and exact goal/preferences/availability revisions. It validates temporal and source lineage, converts each precise distance half up once, reconciles by London start week and keeps known subtotal separate from uncertain history. Current-week coverage to the cutoff, full closed-week coverage and unstarted future weeks have separate meanings. Older frozen history is not truncated by the FM display window. Explicit immutable target proposals, approvals, acknowledgements and session revisions retain original targets, sources and prior decisions. No unscheduled or unvalidated plan becomes ACTIVE. The coordinator's first independent existing-input checks passed; final review and CI are recorded in the PR. See the [ten-item P0 acceptance report and P1 interface](p0-acceptance.md). P1 dose policy, P4 scheduling and scientific validation remain separate gates.
