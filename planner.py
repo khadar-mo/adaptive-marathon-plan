@@ -100,6 +100,12 @@ class Approval(Event):
     confirm: Literal[True]
 
 
+class Rejection(Event):
+    action: Literal["REJECT_TARGET"]
+    candidate_id: Hash
+    confirm: Literal[True]
+
+
 class Acknowledgement(Event):
     action: Literal["ACKNOWLEDGE_WARNING"]
     warning_id: Hash
@@ -140,7 +146,7 @@ class Activation(Event):
     confirm: Literal[True]
 
 
-EVENT = TypeAdapter(Annotated[Refresh | Proposal | Approval | Acknowledgement | EditSessions | Activation,
+EVENT = TypeAdapter(Annotated[Refresh | Proposal | Approval | Rejection | Acknowledgement | EditSessions | Activation,
                               Field(discriminator="action")])
 
 
@@ -281,6 +287,15 @@ def reduce(week, prior, event, facts, event_id, at):
         proposal.update(status="APPROVED", approval_id=approval["approval_id"])
         decision.update(candidate_id=event.candidate_id, selected_option_id=event.option_id,
                         approval_id=approval["approval_id"], approval_required=True, result="TARGET_APPROVED")
+    elif isinstance(event, Rejection):
+        if not proposal or proposal["status"] != "PENDING_APPROVAL" or proposal["candidate_id"] != event.candidate_id:
+            raise Conflict("This candidate is no longer awaiting a decision. Reload the current revision.")
+        rejection = {"candidate_id": event.candidate_id, "proposal_event_id": proposal["event_id"],
+                     "actor": event.actor, "decided_at": at, "reason": event.reason, "event_id": event_id,
+                     "expected_revision": event.expected_revision, "action": "REJECT_TARGET"}
+        rejection["rejection_id"] = digest(rejection)
+        proposal.update(status="REJECTED", rejection=rejection)
+        decision.update(candidate_id=event.candidate_id, rejection_id=rejection["rejection_id"], result="TARGET_REJECTED")
     elif isinstance(event, Acknowledgement):
         warning = next((w for w in ledger["items"] if w["warning_id"] == event.warning_id), None)
         if warning is None:
