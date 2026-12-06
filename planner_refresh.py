@@ -4,6 +4,7 @@ from datetime import date, datetime, time, timedelta
 import json
 import logging
 import sqlite3
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 import availability
@@ -11,7 +12,6 @@ import fitness
 import fm_snapshots
 import planner
 import planner_snapshot
-import runner_settings
 import validation_refresh
 import validation_store
 import workload_inputs as wi
@@ -69,7 +69,8 @@ def source_row(db, source, key):
 
 
 def first_known(row):
-    for name in ('known_at','selected_at','received_at','decided_at','created_at','reviewed_at','finished_at','observed_at'):
+    # Only receipt/decision clocks. A supplied observation time is not arrival evidence.
+    for name in ('known_at','selected_at','received_at','decided_at','created_at','reviewed_at','finished_at'):
         if row.get(name):
             return wi.utc(row[name])
     return None
@@ -121,7 +122,11 @@ def context_for_week(records, actuals, week):
             include = scope_date(record,start,end)
         elif kind == 'coverage' and record.get('domain') in ('strength','wellness','post_run','preweek'):
             first, last = record.get('first'), record.get('last')
-            include = bool(first and last and first < end.date().isoformat() and last >= week)
+            if first and last:
+                zone = ZoneInfo(record.get('timezone','Europe/London'))
+                lower = datetime.combine(date.fromisoformat(first),time(),zone)
+                upper = datetime.combine(date.fromisoformat(last)+timedelta(days=1),time(),zone)
+                include = lower < end and upper > start
         if include:
             chosen.append(record)
     return chosen
@@ -142,10 +147,22 @@ def frozen_projection(db, facts, week):
             if workload_processing.affects(r,(start,end,True,False),'START',wi.stamp(snapshot['header']['event_cutoff']))]
     relevant = context_for_week(bundle['g5']['context_records'],snapshot['planner']['actuals'],week)
     uncertain = [r for r in bundle['uncertain_context'] if context_for_week([r['record']],snapshot['planner']['actuals'],week)]
+    # Prior running evidence can inform a later week's fitness; later performances
+    # cannot rewrite an earlier week's inputs. Use saved evidence, not age/capture
+    # coordinates or a newly calculated physiological estimate.
+    fitness_rows = [r for r in snapshot['planner']['actuals'] if wi.stamp(r['end_utc']) < end]
+    fitness_ids = {member for r in fitness_rows for member in r['identity']['member_ids']}
+    observations = [{**{k:v for k,v in r.items() if k != 'age_coordinate_s'},
+                     'candidate':{k:v for k,v in r['candidate'].items() if k not in ('context_event_as_of','context_knowledge_as_of')}}
+                    for r in bundle['observations'] if r['ref']['activity_id'] in fitness_ids]
+    labels = {k:{name:value for name,value in v.items() if name not in ('as_of','knowledge_as_of')}
+              for k,v in bundle['g5']['capability_evidence']['labels'].items() if int(k) in fitness_ids}
+    run_context = [r for r in bundle['g5']['run_context'] if r['activity_id'] in fitness_ids]
     return {'version':VERSION,'week':week,'actuals':rows,'coverage':spans,'processing_gaps':gaps,
             'context':relevant,'uncertain_context':uncertain,
+            'fitness_evidence':{'actuals':fitness_rows,'observations':observations,'labels':labels,'run_context':run_context},
             'goal':facts['goal'],'preferences':facts['preferences'],'availability':facts['availability'],
-            'configuration':bundle['configuration']['fitness']}
+            'configuration':{k:bundle['configuration'][k] for k in ('fitness','estimator','dated_active_fitness_config')}}
 
 
 def source_link(source):
@@ -158,7 +175,9 @@ def source_link(source):
         return '/api/snapshots/'+source['source_key']
     original = payload.get('original',{})
     if payload.get('source')=='context_versions' and original.get('record_id'):
-        return '/api/context/records/'+original['record_id']
+        return '/api/context/records/'+original['record_id']+'?'+urlencode({'as_of':source['known_at']})
+    if payload.get('source')=='canonical_selections':
+        return '/api/activities/'+str(original['activity_id'])+'/canonical?'+urlencode({'version':original['version_id']})
     if payload.get('source')=='imports':
         return '/imports/'+str(original.get('id',payload['source_key'].split('/')[0]))
     if original.get('activity_id'):
@@ -166,11 +185,28 @@ def source_link(source):
     return '/api/planner/input-events/'+source['id']
 
 
-def source_relevance(source, prior, week):
+def source_label(source):
+    payload = json.loads(source['payload'])
+    if source['source'] == 'availability_revisions':
+        return 'Weekly availability · revision '+str(payload['revision'])
+    if source['source'] == 'runner_setting_revisions':
+        return payload['kind'].capitalize()+' · revision '+str(payload['revision'])
+    if source['source'] == 'fm_snapshots':
+        return 'Fitness snapshot · '+payload['event_cutoff']
+    original = payload.get('original',{})
+    if payload.get('source') == 'context_versions':
+        record = original.get('record',{})
+        return record.get('kind','Context').replace('_',' ').capitalize()+' · '+record.get('source_id','')+' · revision '+str(original.get('revision',''))
+    if payload.get('source') == 'imports':
+        return 'Import '+str(original.get('id',payload['source_key'].split('/')[0]))
+    return (('Run '+str(original['activity_id'])+' · ') if original.get('activity_id') else '')+payload.get('source',source['source']).replace('_',' ')
+
+
+def source_relevance(source, prior, week, opened_at):
     if source['known_at'] is None:
         return 'UNKNOWN_SOURCE_TIME'
-    if wi.stamp(source['known_at']) <= wi.stamp(prior['created_at']):
-        return 'ALREADY_KNOWN_AT_REVISION'
+    if wi.stamp(source['known_at']) <= wi.stamp(opened_at):
+        return 'KNOWN_BEFORE_WEEK_CREATED'
     payload = json.loads(source['payload'])
     if source['source']=='availability_revisions' and payload['week'] != week:
         return 'OTHER_WEEK'
@@ -185,10 +221,14 @@ def process_in_db(db, store, sources, snapshot_id, at):
     handled = []
     for week in weeks(db):
         prior = planner.current(db,week)
+        opened = db.execute('SELECT payload FROM planner_revisions WHERE week=? ORDER BY revision LIMIT 1',(week,)).fetchone()
+        opened_at = json.loads(opened[0])['created_at']
         pending = [s for s in sources if not db.execute('SELECT 1 FROM planner_input_receipts WHERE source_id=? AND week=?',(s['id'],week)).fetchone()]
         if not pending:
             continue
-        reasons = {s['id']:source_relevance(s,prior,week) for s in pending}
+        # Anchor delivery to the first saved week, not the latest runner edit.
+        # An edit committed after an input must not make that input disappear.
+        reasons = {s['id']:source_relevance(s,prior,week,opened_at) for s in pending}
         relevant = [s for s in pending if reasons[s['id']]=='COMPARE_FROZEN_INPUTS']
         before = json.loads(db.execute('SELECT inputs FROM planner_revisions WHERE id=?',(prior['version_id'],)).fetchone()[0])
         old_inputs = frozen_projection(db,before,week)
@@ -217,9 +257,12 @@ def process_in_db(db, store, sources, snapshot_id, at):
                     after = planner.save_in_db(db,week,raw,at=at)['record']
         value = {'version':VERSION,'week':week,'source_ids':[s['id'] for s in pending],
                  'sources':[{'id':s['id'],'source':s['source'],'source_key':s['source_key'],'known_at':s['known_at'],
-                             'url':source_link(s),'applicability':reasons[s['id']]} for s in pending],
+                             'url':source_link(s),'event_url':'/api/planner/input-events/'+s['id'],
+                             'label':source_label(s),
+                             'applicability':reasons[s['id']]} for s in pending],
                  'status':status,'material_change':changed,'before_revision':prior['version_id'],'after_revision':after['version_id'],
                  'before_input_hash':wi.digest(old_inputs),'after_input_hash':wi.digest(projection),
+                 'changed_components':[key for key in old_inputs if old_inputs[key] != projection[key]],
                  'snapshot_id':after['snapshot_id'],'processed_at':at,
                  'handler_inputs':{'version':'planner-input-handler-v1','plan_revision':after['version_id'],
                                    'source_ids':[s['id'] for s in relevant],'policy_status':'NO_PRESCRIPTION_HANDLER',
@@ -253,9 +296,18 @@ def refresh(store):
         with store.connect(write=True,create=True) as db:
             # Another worker may have committed the same inputs while this one waited.
             sources = [dict(r) for r in db.execute('SELECT * FROM planner_input_sources WHERE processed_at IS NULL ORDER BY rowid')]
-            snapshot=db.execute('SELECT snapshot_id FROM fm_refreshes ORDER BY through_sequence DESC LIMIT 1').fetchone()[0]
+            publication=db.execute('SELECT * FROM fm_refreshes ORDER BY through_sequence DESC LIMIT 1').fetchone()
+            active = db.execute("SELECT 1 FROM imports WHERE state='running'").fetchone() or store.active_provider_attempts
+            if active or publication['through_sequence'] != validation_refresh.watermark(db):
+                deferred='INGRESS_IN_PROGRESS' if active else 'INPUT_PUBLICATION_PENDING'
+                db.execute("UPDATE planner_refresh_attempts SET status=?,finished_at=? WHERE id=?",(deferred,wi.now(),attempt))
+                return {'status':deferred,'attempt_id':attempt,'handlings':[]}
+            snapshot=publication['snapshot_id']
             handlings=process_in_db(db,store,sources,snapshot,wi.now())
             db.execute("UPDATE planner_refresh_attempts SET status='COMPLETE',finished_at=? WHERE id=?",(wi.now(),attempt))
+            # A process may have stopped after discovery. All its pending sources
+            # now have receipts, so expose recovery rather than an eternal spinner.
+            db.execute("UPDATE planner_refresh_attempts SET status='RECOVERED_BY_RETRY',finished_at=? WHERE status='PENDING' AND id<?",(wi.now(),attempt))
         return {'status':'PROCESSED','attempt_id':attempt,'handlings':handlings}
     except (sqlite3.Error,OSError,ValueError,LookupError) as error:
         with store.connect(write=True,create=True) as db:
@@ -284,6 +336,24 @@ def source(store, identity):
     if not row:
         raise KeyError('Planner source event not found.')
     return {**dict(row),'payload':json.loads(row['payload'])}
+
+
+def handler_input(store, identity):
+    """Stable, immutable handoff to later P4/P5/P6 policy handlers.
+
+    Consumers use the recorded result revision as their expected revision. This
+    read never calls a solver, selects a readiness policy, or grants approval.
+    """
+    with store.history() as db:
+        row = db.execute('SELECT payload FROM planner_input_handlings WHERE id=?',(identity,)).fetchone() if wi.table(db,'planner_input_handlings') else None
+        if row is None:
+            raise KeyError('Planner input handling not found.')
+        record = json.loads(row[0])
+        saved = db.execute('SELECT payload,inputs FROM planner_revisions WHERE id=?',(record['after_revision'],)).fetchone()
+        return {'version':'planner-input-handler-v1','handling_id':identity,'handling':record,
+                'expected_revision':record['after_revision'],'plan':json.loads(saved['payload']),
+                'inputs':json.loads(saved['inputs']),'authority':'NO_APPROVAL_OR_PRESCRIPTION',
+                'idempotency_key':'handling-'+identity}
 
 
 async def run(store, interval=15):

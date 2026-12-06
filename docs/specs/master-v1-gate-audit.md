@@ -366,3 +366,28 @@ change distance or schedules, record athlete approval, or establish clinical val
 ## Planner foundation — issue #19
 
 P0 consumes the real G6 artifact and exact goal/preferences/availability revisions. It validates temporal and source lineage, converts each precise distance half up once, reconciles by London start week and keeps known subtotal separate from uncertain history. Current-week coverage to the cutoff, full closed-week coverage and unstarted future weeks have separate meanings. Older frozen history is not truncated by the FM display window. Explicit immutable target proposals, approvals, acknowledgements and session revisions retain original targets, sources and prior decisions. No unscheduled or unvalidated plan becomes ACTIVE. The coordinator's first independent existing-input checks passed; final review and CI are recorded in the PR. See the [ten-item P0 acceptance report and P1 interface](p0-acceptance.md). P1 dose policy, P4 scheduling and scientific validation remain separate gates.
+
+## Automatic input handling — issue #56
+
+Existing P0 weeks now consume committed ingress and immutable calendar/settings
+revisions through a restart-safe source/handling ledger. The normal 15-second
+worker uses saved G6 inputs, preserves exact approved distance, original linked
+sessions and approvals, and records material changes separately from no-ops.
+Corrections can change current actual membership without rewriting old revisions.
+Unrelated later weeks and new capture timestamps alone do not change a candidate.
+Unknown census never becomes complete merely because the import finished.
+
+The coordinator's first independent normal HTTP check passed on an existing
+42-FIT synthetic corpus: a 1,234.50 m upload changed 28,001 to 29,236 completed
+metres, leaving 50,764 of the approved 80,000; duplicate delivery, restart and old
+replay preserved their exact results. An availability-only edit on a saved week
+with no running history also pinned the new calendar and retained its target.
+The author verified the production interval on an empty install still creates
+neither a database nor a plan, and exercised API correction/retry/concurrency
+plus actual Chromium source inspection and a lossless calendar note edit.
+
+The read-only handling contract supplies later P4/P5/P6 consumers with frozen
+inputs and an expected revision. It applies none of their policy and grants no
+target approval, warning override, medical clearance or schedule activation.
+See the [ten-item acceptance and integration contract](planner-refresh-acceptance.md)
+for the full evidence; final independent review and CI remain recorded on the PR.
