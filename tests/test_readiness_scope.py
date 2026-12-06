@@ -82,6 +82,55 @@ async def test_current_postrun_illness_does_not_classify_distant_or_historical_w
         assert (await interpret(client,explicit,week='2027-03-08',policy_version='fixture-readiness-v1'))['state']=='PAIN_OR_ILLNESS_REVIEW'
 
 
+async def test_selected_run_absent_and_explicit_missing_checkin_never_borrow_prior_ordinary(history):
+    async with server() as client:
+        await scale(client); await policy(client,run_policy())
+        a=await run(client,'2026-11-24'); b=await run(client,'2026-11-25')
+        first=(await enter(client,postrun(a,'2026-11-24',ratings={'fatigue':{'value':'1','scale_version':'fixture-fatigue-v1'}})))['records'][0]
+        async def selected():
+            snap=await capture(client,as_of='2026-11-26T00:00:00Z')
+            response=await client.get('/api/snapshots/'+snap['id']+'/readiness',params={'activity_id':b,'policy_version':'fixture-readiness-v1'})
+            assert response.status_code==200,response.text
+            return response.json()
+        absent=await selected()
+        assert absent['state']=='UNKNOWN' and absent['review_required']
+        target=next(m for m in absent['missingness'] if m.get('activity_id')==b)
+        assert target['status']=='ABSENT' and target['resolved_activity_id']==b
+        assert absent['runner_reports'][0]['state']=='ORDINARY'
+        page=await client.get('/readiness',params={'snapshot_id':absent['snapshot_id'],'activity_id':b,'policy_version':'fixture-readiness-v1'})
+        assert page.status_code==200 and f'<p>Selected run {b}: No applicable observed check-in' in page.text
+        second=(await enter(client,postrun(b,'2026-11-25',ratings={},missing_reason='Check-in absent')))['records'][0]
+        explicit=await selected()
+        assert explicit['state']=='UNKNOWN' and explicit['review_required']
+        target=next(m for m in explicit['missingness'] if m.get('activity_id')==b)
+        assert target['status']=='EXPLICIT_MISSING' and target['reported_missing_reasons']==['Check-in absent']
+        await enter(client,postrun(a,'2026-11-24',supersedes=first['version_id'],correction_reason='Corrected prior fatigue'))
+        concern=await selected()
+        assert concern['state']=='MIXED' and any(m.get('activity_id')==b for m in concern['missingness'])
+        old=await client.get('/api/snapshots/'+absent['snapshot_id']+'/readiness',params={'activity_id':b,'policy_version':'fixture-readiness-v1'})
+        assert old.json()==absent
+        # Actual target feedback can establish ordinary without earlier-run carry-forward.
+        await enter(client,postrun(b,'2026-11-25',ratings={'fatigue':{'value':'1','scale_version':'fixture-fatigue-v1'}},
+                                  supersedes=second['version_id'],correction_reason='Runner supplied the missing check-in'))
+        snap=await capture(client,as_of='2026-11-26T00:00:00Z')
+        await policy(client,run_policy(post_run_lookback_days=None),'target-only')
+        response=await client.get('/api/snapshots/'+snap['id']+'/readiness',params={'activity_id':b,'policy_version':'target-only'})
+        assert response.json()['state']=='ORDINARY'
+
+
+async def test_preweek_inclusion_does_not_substitute_for_selected_run_checkin(history):
+    async with server() as client:
+        await scale(client)
+        await policy(client,config(include_preweek_for_run=True,post_run_lookback_days=7))
+        activity=await run(client,'2026-10-25')
+        await enter(client,preweek(week='2026-10-19'))
+        snap=await capture(client)
+        result=(await client.get('/api/snapshots/'+snap['id']+'/readiness',params={'activity_id':activity,'policy_version':'fixture-readiness-v1'})).json()
+        assert result['runner_reports'][0]['state']=='ORDINARY'
+        assert result['state']=='UNKNOWN'
+        assert any(m.get('activity_id')==activity and m['status']=='ABSENT' for m in result['missingness'])
+
+
 @pytest.mark.parametrize(('changes','reason'),[
     ({'ratings':{},'notes':'Easy week planned; no fatigue number supplied'},'MISSING_REQUIRED_RATING:preweek-fatigue'),
     ({'ratings':{},'missing_reason':'Runner did not submit a fatigue rating'},'EXPLICIT_MISSING_REPORT'),

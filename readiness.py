@@ -337,6 +337,9 @@ def calculate(snapshot, bundle, definition, scope):
             persistent.append({"basis": "CONSECUTIVE_COMPLETED_RUN_REPORTS", "rule_id": rule["id"], "count": n, "version_ids": chosen})
     persistent.extend({"basis": "CONSECUTIVE_COMPATIBLE_WELLNESS_DAYS", "rule_id": r["rule"]["id"], "days": [d["local_date"] for d in r["days"]]} for r in wellness if r["persistence"])
     concern = any(r["state"] == "CONCERN" for r in applicable + wellness)
+    target_reports = [r for r in applicable if r['record']['kind'] == 'post_run'
+                      and r['resolved_activity_id'] == scope_info['resolved_activity_id']] if scope.activity_id else []
+    target_report_observed = any(not r['record'].get('missing_reason') for r in target_reports)
     ordinary = any(r["state"] == "ORDINARY" for r in applicable)
     unclear = any(r["state"] == "UNKNOWN" for r in applicable)
     both = ordinary and any(r["state"] == "ORDINARY" for r in wellness) and all(r["state"] == "ORDINARY" for r in wellness)
@@ -346,11 +349,17 @@ def calculate(snapshot, bundle, definition, scope):
         state, reason = "PERSISTENT_CONCERN", "Repeated compatible concerns meet this explicit provisional persistence policy."
     elif concern:
         state, reason = "MIXED", "An applicable signal is concerning or supplied subjective/wellness evidence disagrees."
-    elif ordinary and not unclear and (cfg["ordinary_basis"] == "SUBJECTIVE_WITH_LIMITATIONS" or cfg["ordinary_basis"] == "SUBJECTIVE_AND_WELLNESS" and both):
+    elif ordinary and not unclear and (not scope.activity_id or target_report_observed) and (cfg["ordinary_basis"] == "SUBJECTIVE_WITH_LIMITATIONS" or cfg["ordinary_basis"] == "SUBJECTIVE_AND_WELLNESS" and both):
         state, reason = "ORDINARY", "The configured subjective ordinary rule is met; no applicable interpreted concern is present."
     else:
         state, reason = "UNKNOWN", "Adequate applicable ordinary or concerning evidence is unavailable under this policy."
     missing = [{"kind": "feedback", "reason": "No applicable runner check-in."}] if not applicable else []
+    if scope.activity_id and not target_report_observed:
+        missing.append({'kind':'feedback', 'activity_id':scope.activity_id,
+                        'resolved_activity_id':scope_info['resolved_activity_id'],
+                        'status':'EXPLICIT_MISSING' if target_reports else 'ABSENT',
+                        'reason':'No applicable observed check-in for the selected completed run.',
+                        'reported_missing_reasons':[r['record']['missing_reason'] for r in target_reports]})
     missing += [{"kind": "wellness", "metric": key, "reason": value["reason"] or "No current supplied observation."} for key,value in snapshot["fitness"]["recovery"]["wellness"].items() if value["state"] == "MISSING"]
     return {"algorithm_version": VERSION, "code_sha256": code_hash(), "snapshot_id": snapshot["id"], "snapshot_input_hash": snapshot["input_hash"],
             "event_cutoff": snapshot["event_cutoff"], "knowledge_cutoff": snapshot["knowledge_cutoff"], "snapshot_kind": snapshot["kind"],

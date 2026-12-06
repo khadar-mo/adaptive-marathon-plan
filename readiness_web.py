@@ -63,6 +63,9 @@ def facts(items):
 
 def evidence(result):
     text = '<h2>Readiness: ' + e(result["state"]) + '</h2><p>' + e(result["reason"]) + '</p>'
+    for missing in result['missingness']:
+        if missing.get('activity_id'):
+            text += '<p>Selected run ' + e(missing['activity_id']) + ': ' + e(missing['reason']) + '</p>'
     text += '<p>Policy ' + e(result["policy"]["version"]) + ' · ' + e(result["policy_time_basis"]) + '</p>'
     scope = result['scope']
     target = 'Completed run ' + str(scope['activity_id']) if scope['activity_id'] else 'Week beginning ' + scope['week']

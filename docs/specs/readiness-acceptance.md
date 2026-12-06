@@ -31,6 +31,14 @@ policy is `readiness-unconfigured-v1`. The JSON result includes `state`, `reason
 wellness evidence, persistence proof, missingness and limitations. `review_required`
 summarizes the interpretation only; it is not a plan decision or authorization.
 
+For completed-run scope, ORDINARY additionally requires applicable observed
+feedback for that selected run. An earlier ordinary report or included pre-week
+report cannot fill its absence. Missingness distinguishes ABSENT from an explicit
+missing report and retains the supplied reason. Earlier concerns remain relevant
+under the explicit lookback. Independent review found this absence boundary; the
+public-route regression compares absent, explicit-missing and later supplied
+check-ins without changing the earlier frozen result.
+
 Register a policy using `{"version":"runner-v1","actor":"Runner","reason":"Recorded basis","config":{...}}`.
 The default configuration is inspectable in `/api/readiness/policies`. Its choices are:
 
@@ -39,7 +47,7 @@ The default configuration is inspectable in `/api/readiness/policies`. Its choic
 | `ordinary_basis` | `UNSPECIFIED`, `SUBJECTIVE_WITH_LIMITATIONS`, or `SUBJECTIVE_AND_WELLNESS`; only the latter two can establish ORDINARY |
 | `report_max_age_days` | Optional report freshness at T; without it numeric reports remain UNKNOWN |
 | `post_run_lookback_days` | Optional completed-run lookback ending at the displayed target reference; no implicit weekly carry-forward |
-| `include_preweek_for_run` | Whether a run’s start-week pre-week report also applies to the run; default false |
+| `include_preweek_for_run` | Whether a run’s start-week pre-week report also applies to the run; default false. It does not replace the selected run’s own check-in for ORDINARY |
 | `wellness_max_age_days` | Optional maximum local-calendar age both at T and the target reference; absence leaves wellness interpretation UNKNOWN |
 | `consecutive_report_count` | Provisional repeated fatigue/soreness count, default two |
 | `consecutive_wellness_days` | Optional explicit count for sustained compatible adverse daily values |
