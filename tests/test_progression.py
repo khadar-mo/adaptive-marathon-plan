@@ -2,6 +2,7 @@
 from datetime import date, datetime, timedelta, timezone
 from copy import deepcopy
 import json
+import sqlite3
 
 import pytest
 
@@ -82,6 +83,8 @@ async def grant(client,facts,**kw):
 async def test_w1_pending_without_policy_grant_then_routine_application_and_replay(history):
     async with server() as client:
         facts=await seed(client)
+        page=await client.get('/progression',params={'week':WEEK})
+        assert page.status_code==200 and 'Prepare progression review' in page.text,page.text
         first=(await post(client,BASE+'/proposals',proposal(facts)))['record']
         result=first['result']
         assert result['mode']=='BUILD' and result['candidate_m']==52500
@@ -117,3 +120,161 @@ async def test_public_planner_cannot_forge_progression_or_policy_application(his
         ):
             assert (await client.post(PLAN+'/events',json=body)).status_code==422
         assert (await client.get(PLAN)).json()['current'] is None
+
+
+@pytest.mark.parametrize(('settings','changes','mode','reason'),[
+    ({'readiness':'missing'},{},'HOLD','READINESS_UNSUPPORTED'),
+    ({'readiness':'mixed'},{},'HOLD','READINESS_UNSUPPORTED'),
+    ({'readiness':'pain'},{},'RECOVERY_REVIEW','READINESS_UNSUPPORTED'),
+    ({'complete':False},{},'INSUFFICIENT','COVERAGE_UNSUPPORTED'),
+    ({'prior_completed':44999},{},'HOLD','COMPLETION_UNSUPPORTED'),
+    ({'policy_changes':{'minimum_session_spacing_s':None}},{},'HOLD','SPACING_UNSUPPORTED'),
+    ({},{'sessions':[]},'HOLD','CAPACITY_UNSUPPORTED'),
+    ({},{'phase':'HOLD'},'HOLD','BUILD_PHASE_UNSUPPORTED'),
+    ({},{'phase':'TAPER'},'TAPER','TAPER_REQUIRES_SEPARATE_POLICY'),
+    ({},{'phase':'PLANNED_EASIER'},'HOLD','EASIER_POLICY_UNCONFIGURED'),
+])
+async def test_missing_mixed_threshold_phase_and_capacity_never_auto_increase(history,settings,changes,mode,reason):
+    async with server() as client:
+        facts=await seed(client,**settings)
+        await grant(client,facts)
+        record=(await post(client,BASE+'/proposals',proposal(facts,**changes)))['record']
+        assert record['result']['mode']==mode
+        assert record['result']['candidate_m']==50000
+        assert reason in record['result']['reasons']
+        assert record['result']['automatic_authorization'] is None
+        assert (await client.get(PLAN)).json()['current']['active_approved_m'] is None
+
+
+@pytest.mark.parametrize(('relative','last_distance','expected'),[
+    ('0.000999999999999999999999999999',5000,50000),
+    ('0.001000000000000000000000000000',5100,50100),
+    ('0.500000000000000000000000000001',10000,55000),
+])
+async def test_exact_rounding_and_absolute_cap(history,relative,last_distance,expected):
+    async with server() as client:
+        facts=await seed(client,policy_changes={'step_relative':relative},prior_completed=45000)
+        facts['sessions'][-1]['distances_m']={'easy':last_distance}
+        await grant(client,facts)
+        record=(await post(client,BASE+'/proposals',proposal(facts)))['record']
+        assert record['result']['mode']=='BUILD' and record['result']['candidate_m']==expected
+        assert record['result']['completion']['ratio']=={'numerator':'9','denominator':'10'}
+        assert (await client.get(PLAN)).json()['current']['active_approved_m']==expected
+
+
+async def test_declared_spacing_includes_latest_completed_end(history):
+    async with server() as client:
+        facts=await seed(client,policy_changes={'minimum_session_spacing_s':'82800'})
+        start=convert_datetime_to_timestamp(datetime(2026,11,29,21,59,tzinfo=timezone.utc))
+        await upload(client,('late-sunday.fit',steady(91,distance=1000,elapsed=60,start=start)))
+        facts['snapshot']=await post(client,'/api/snapshots',{'as_of':'2026-11-29T23:00:00Z','mode':'EVENT_TIME_RECONSTRUCTION'})
+        await grant(client,facts)
+        record=(await post(client,BASE+'/proposals',proposal(facts)))['record']
+        r=record['result']
+        assert r['capacity']['status']=='FEASIBLE'
+        assert r['spacing']['gaps'][0]['seconds']=={'numerator':'28800','denominator':'1'}
+        assert r['spacing']['gaps'][1]['seconds']=={'numerator':'84150','denominator':'1'}
+        assert not r['spacing']['supported'] and r['mode']=='HOLD' and r['candidate_m']==50000
+        assert r['automatic_authorization'] is None
+
+
+async def test_planned_easier_is_deliberate_and_explicit_and_schedule_refresh_preserves_it(history):
+    async with server() as client:
+        facts=await seed(client,policy_changes={'easier_fraction':'0.20','easier_reference_m':50000,'easier_weeks':[WEEK]})
+        await grant(client,facts)
+        record=(await post(client,BASE+'/proposals',proposal(facts)))['record']
+        result=record['result'];assert result['mode']=='PLANNED_EASIER' and result['candidate_m']==40000
+        plan=(await client.get(PLAN)).json()['current']
+        assert plan['cause_code']=='EASIER_WEEK' and plan['active_approved_m'] is None
+        approved=(await post(client,PLAN+'/events',{'action':'APPROVE_TARGET','request_id':'choose-easier','expected_revision':plan['version_id'],
+            'candidate_id':record['candidate_id'],'option_id':'calculated','confirm':True,'actor':'Synthetic runner','reason':'Deliberately choose configured easier week'}))['record']
+        changed=(await post(client,PLAN+'/events',{'action':'REFRESH','request_id':'calendar-only','expected_revision':approved['version_id'],
+            'snapshot_id':facts['snapshot']['id'],'actor':'Synthetic runner','reason':'Schedule-only review','cause_code':'SCHEDULE_ONLY'}))['record']
+        assert changed['original_approved_m']==changed['active_approved_m']==40000
+        assert changed['approvals']==approved['approvals'] and changed['activation_status']=='BLOCKED'
+
+
+async def test_new_policy_version_needs_new_grant_and_exact_values_replay(history):
+    exact='0.050000000000000000000000000001'
+    async with server() as client:
+        facts=await seed(client,policy_changes={'step_relative':exact})
+        permission=await grant(client,facts)
+        old=facts['policy']
+        saved=(await post(client,POLICY,{**old['submitted'],'request_id':'note-change','expected_revision':old['version_id'],'note':'Only note changes'}))['record']
+        assert saved['config']==old['config'] and saved['config']['step_relative']==exact
+        assert (await client.get('/api/progression/policy-versions/'+old['version_id'])).json()==old
+        # A deliberately selected superseded policy can be inspected, never automatically reused.
+        first=(await post(client,BASE+'/proposals',proposal(facts)))['record']
+        assert first['result']['candidate_m']==52500 and first['result']['automatic_authorization'] is None
+        plan=(await client.get(PLAN)).json()['current']
+        facts['policy']=saved
+        second=(await post(client,BASE+'/proposals',proposal(facts,request_id='latest-policy',expected_revision=plan['version_id'],expected_progression=first['version_id'])))['record']
+        assert second['result']['automatic_authorization'] is None
+        assert (await client.get(POLICY)).json()['grants']==[permission]
+
+
+async def test_manual_recovery_option_requires_exact_approval_and_current_versions(history):
+    async with server() as client:
+        facts=await seed(client,readiness='pain')
+        await grant(client,facts)
+        record=(await post(client,BASE+'/proposals',proposal(facts,manual_target_m=32123,manual_target_reason='Synthetic deliberate recovery alternative')))['record']
+        plan=(await client.get(PLAN)).json()['current']
+        assert record['result']['mode']=='RECOVERY_REVIEW' and plan['cause_code']=='RECOVERY_PROPOSAL'
+        assert plan['active_approved_m'] is None
+        body={'action':'APPROVE_TARGET','request_id':'recovery-choice','expected_revision':plan['version_id'],'candidate_id':record['candidate_id'],
+              'option_id':'manual','confirm':True,'actor':'Synthetic runner','reason':'Explicitly choose exact32123metres'}
+        assert (await client.post(PLAN+'/events',json={**body,'confirm':'true'})).status_code==422
+        approved=(await post(client,PLAN+'/events',body))['record']
+        assert approved['active_approved_m']==32123 and approved['activation_status']=='BLOCKED'
+        assert (await post(client,PLAN+'/events',body))['replayed']
+        assert (await client.post(BASE+'/proposals',json=proposal(facts,request_id='stale'))).status_code==409
+
+
+async def test_atomic_progression_failure_rolls_back_target_and_allows_same_key_retry(history,tmp_path):
+    async with server() as client:
+        facts=await seed(client)
+        await grant(client,facts)
+        with sqlite3.connect(tmp_path/'runs.sqlite3') as db:
+            db.execute("CREATE TRIGGER fail_progression BEFORE INSERT ON progression_proposals BEGIN SELECT RAISE(ABORT,'injected storage failure'); END")
+        response=await client.post(BASE+'/proposals',json=proposal(facts))
+        assert response.status_code==503,response.text
+        assert (await client.get(PLAN)).json()['current'] is None
+        assert (await client.get(BASE)).json()['current'] is None
+        with sqlite3.connect(tmp_path/'runs.sqlite3') as db:db.execute('DROP TRIGGER fail_progression')
+        record=(await post(client,BASE+'/proposals',proposal(facts)))['record']
+        assert (await client.get(PLAN)).json()['current']['active_approved_m']==52500
+        assert (await post(client,BASE+'/proposals',proposal(facts)))['record']==record
+
+
+@pytest.mark.parametrize('automatic',[False,True])
+async def test_automatic_relevant_refresh_supersedes_pending_but_preserves_applied_policy_target(history,automatic):
+    async with server() as client:
+        facts=await seed(client)
+        if automatic:await grant(client,facts)
+        first=(await post(client,BASE+'/proposals',proposal(facts)))['record']
+        original=(await client.get(PLAN)).json()['current']
+        report={'kind':'preweek','source':'separate-self-report','source_id':'new-report','week':WEEK,'reported_at':'2026-11-25T13:00:00Z','attention':['illness']}
+        await post(client,'/api/context/records',report)
+        await post(client,'/api/planner/input-refresh',None)
+        changed=(await client.get(PLAN)).json()['current']
+        assert changed['version_id']!=original['version_id']
+        assert changed['active_approved_m']==changed['original_approved_m']==(52500 if automatic else None)
+        assert changed['approvals']==original['approvals'] and changed['progression_lineage']==original['progression_lineage']
+        if not automatic:assert changed['proposal']['status']=='SUPERSEDED'
+        assert (await client.get(BASE+'/versions/'+first['version_id']+'/replay')).json()['status']=='IDENTICAL'
+        assert (await client.get(PLAN+'/versions/'+original['version_id']+'/replay')).json()['status']=='IDENTICAL'
+        stale={'action':'APPROVE_TARGET','request_id':'stale-approval','expected_revision':changed['version_id'],'candidate_id':first['candidate_id'],'option_id':'calculated',
+               'confirm':True,'actor':'Synthetic runner','reason':'Rejected stale candidate'}
+        assert (await client.post(PLAN+'/events',json=stale)).status_code==409
+
+
+async def test_read_only_empty_and_malformed_configuration(history,tmp_path):
+    async with server() as client:
+        for path in ('/progression?week='+WEEK,BASE,'/api/progression/policies'):
+            assert (await client.get(path)).status_code==200
+        assert not (tmp_path/'runs.sqlite3').exists()
+        for config in ({'completion_gate':'NaN'},{'step_relative':'-1'},{'easier_fraction':'0.2'}, {'step_absolute_m':True}):
+            response=await client.post(POLICY,json={'request_id':'invalid','expected_revision':None,'name':'Bad','actor':'Synthetic','reason':'Invalid fixture',
+                'config':{'effective_from_week':WEEK,**config}})
+            assert response.status_code==422,response.text
+        assert not (tmp_path/'runs.sqlite3').exists()

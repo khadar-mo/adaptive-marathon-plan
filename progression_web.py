@@ -10,6 +10,8 @@ from fastapi.responses import HTMLResponse
 from availability_web import reject_constant, unique_object
 import fm_snapshots
 import progression
+import readiness
+import workout_templates
 from planner_web import call
 
 router = APIRouter()
@@ -89,5 +91,12 @@ def page(request: Request, week: str | None = None, version: str | None = None, 
     record = call(progression.read, store, week, version) if version else state["current"]
     if version and record is None:
         raise HTTPException(404, "Progression version not found.")
+    with store.history() as db:
+        library = [workout_templates.read_version(db, r["template_id"], version_id=r["version_id"])
+                   for r in workout_templates.index(db)]
+        for session in (record or {}).get("submitted", {}).get("sessions", []):
+            if session["template_version_id"] not in {r["version_id"] for r in library}:
+                library.append(workout_templates.read_version(db, session["template_id"], version_id=session["template_version_id"]))
     return progression_views.page(week, state, record, fm_snapshots.history(store),
-                                  call(progression.read_policies, store), policy, historical=bool(version))
+                                  call(progression.read_policies, store), readiness.policies(store), library,
+                                  policy, historical=bool(version))

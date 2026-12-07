@@ -295,7 +295,13 @@ def calculate(facts, submitted, week):
     spacing = cfg["minimum_session_spacing_s"] is not None
     gaps = []
     placements = sorted(capacity["placements"], key=lambda p: (p["start_utc"], p["session_id"]))
-    for before, after in zip(placements, placements[1:]):
+    actuals = facts["planner"]["snapshot"]["planner"]["actuals"]
+    previous = max(actuals, key=lambda a: (a["end_utc"], a["activity_id"])) if actuals else None
+    spacing_intervals = placements
+    if placements and previous:
+        spacing_intervals = [{"session_id": "completed-" + str(previous["activity_id"]),
+                              "start_utc": previous["start_utc"], "end_utc": previous["end_utc"]}, *placements]
+    for before, after in zip(spacing_intervals, spacing_intervals[1:]):
         elapsed = wi.stamp(after["start_utc"]) - wi.stamp(before["end_utc"])
         gap = Fraction(elapsed.days * 86400 + elapsed.seconds) + Fraction(elapsed.microseconds, 1000000)
         gaps.append({"from_session": before["session_id"], "to_session": after["session_id"], "seconds": rational(gap)})
@@ -348,7 +354,8 @@ def calculate(facts, submitted, week):
                            "source_revision": completion["plan"]["version_id"]} if completion else None,
             "build_increment": {"raw_m": rational(delta), "rounded_m": exact_round(delta), "candidate_before_gates_m": proposed_build,
                                 "rounding": "ROUND_HALF_UP to100m; add to exact original target"},
-            "capacity": capacity, "spacing": {"minimum_s": cfg["minimum_session_spacing_s"], "gaps": gaps, "supported": spacing},
+            "capacity": capacity, "spacing": {"minimum_s": cfg["minimum_session_spacing_s"], "gaps": gaps, "supported": spacing,
+                "previous_actual": previous, "basis": "Latest frozen completed END to first candidate START, then candidate END to next START; elapsed UTC."},
             "readiness": facts["readiness"], "discrepancies": facts["discrepancies"], "options": options,
             "automatic_authorization": facts["grant"] if auto else None,
             "approval_required": not auto, "activation_status": "BLOCKED",
