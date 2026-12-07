@@ -378,6 +378,26 @@ def reduce(week, prior, event, facts, event_id, at):
     lineage = (facts.get("progression") if isinstance(event, Proposal) else None) or (prior or {}).get("progression_lineage")
     if lineage:
         record["progression_lineage"] = lineage
+    if isinstance(event, EditSessions) and facts.get("scheduling"):
+        # P4 supplies this continuation only inside its validated transaction.
+        # Public event JSON has no field that can grant scheduling authority.
+        schedule = facts["scheduling"]
+        result = schedule["result"]
+        if (result["target_m"] != active or result["completed_m"] != actual
+                or result["remaining_m"] != remaining or result["future_m"] != planned):
+            raise ValueError("Scheduling evidence and immutable weekly accounting disagree.")
+        if result["status"] == "FEASIBLE" and planned != remaining:
+            raise ValueError("A feasible schedule must preserve every approved remaining metre.")
+        record.update(mode="EXACT_DISTANCE_SCHEDULING", status=result["lifecycle_status"],
+            scheduling_status=result["status"], activation_status="ACTIVE" if result["lifecycle_status"] == "ACTIVE" else "BLOCKED",
+            scheduling=schedule, conflict={"schema_version":"exact-schedule-conflict-v1",
+                "requested_week_m":active,"completed_m":actual,"remaining_m":remaining,
+                "available_windows":result["available_windows"],"capacity":result["capacity"],
+                "max_demonstrably_feasible_m":planned if result["status"] == "FEASIBLE" else None,
+                "violated_constraints":result["reasons"]+result["activation_blockers"],"alternatives":result["alternatives"]})
+        record["decision"]={**decision,"result":result["lifecycle_status"],"allocation_candidate_id":result["candidate_id"],
+            "allocation_decision":schedule["decision"]}
+        record["decision"]["version_id"]=digest({k:v for k,v in record["decision"].items() if k!="version_id"})
     record["candidate_output_hash"] = digest({k: record[k] for k in ("source_versions", "snapshot_id", "config", "accounting", "sessions", "proposal", "active_approved_m", "original_approved_m", "remaining_m", "status")})
     record["version_id"] = digest(record)
     return record
@@ -388,7 +408,7 @@ def save(store, week, raw):
         return save_in_db(db, week, raw)
 
 
-def save_in_db(db, week, raw, *, at=None, progression=None):
+def save_in_db(db, week, raw, *, at=None, progression=None, scheduling=None):
     """Append one event inside the caller's write transaction, without committing it."""
     availability.week_bounds(week)
     event = EVENT.validate_python(raw)
@@ -412,6 +432,10 @@ def save_in_db(db, week, raw, *, at=None, progression=None):
             if not isinstance(event, Proposal) or event.policy_parameters.get("progression_input_hash") != digest(progression):
                 raise ValueError("Progression continuation requires its matching internal frozen evidence.")
             facts["progression"] = progression
+        if scheduling is not None:
+            if not isinstance(event, EditSessions):
+                raise ValueError("Scheduling continuation requires exact session edits.")
+            facts["scheduling"] = scheduling
     else:
         if prior is None:
             raise Conflict("Create a snapshot-backed candidate before making this decision.")

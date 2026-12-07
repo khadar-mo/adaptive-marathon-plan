@@ -552,41 +552,47 @@ def collect(db, week, event, at):
 
 def prepare(store, week, raw):
     availability.week_bounds(week)
+    Prepare.model_validate(raw)
+    with store.connect(create=True, write=True) as db:
+        return prepare_in_db(db, week, raw)
+
+
+def prepare_in_db(db, week, raw, *, at=None):
+    """Allow P4 refresh to record new P3 facts in the same atomic transaction."""
+    availability.week_bounds(week)
     event = Prepare.model_validate(raw)
     submitted = event.model_dump(mode="json")
     request_hash = digest({"week": week, "submitted": submitted})
-    with store.connect(create=True, write=True) as db:
-        db.execute(SCHEMA)
-        prior_request = db.execute("SELECT request_hash,payload FROM workout_candidate_versions WHERE request_id=?", (event.request_id,)).fetchone()
-        if prior_request:
-            if prior_request[0] != request_hash:
-                raise planner.Conflict("This request ID already records different workout inputs.")
-            return {"record": json.loads(prior_request[1]), "replayed": True}
-        prior = current(db, week)
-        if event.expected_candidates != (prior["version_id"] if prior else None):
-            raise planner.Conflict("Workout choices changed. Reopen the current candidates before editing.")
-        at = availability.now()
-        facts = collect(db, week, event, at)
-        result = calculate(facts, submitted)
-        config = {k: submitted[k] for k in ("phase", "adaptation_objective", "long_run", "readiness_policy_version", "second_quality_min_spacing_s", "intensity_model", "candidate_budget")}
-        config.update(version=VERSION, evidence_status="PROVISIONAL", distance_grid_m=100,
-                      block_adjustment="Last permitted easy block first; preserve work/rest/repetition structure.")
-        record = {"schema_version": VERSION, "week": week, "revision": prior["revision"] + 1 if prior else 1,
-                  "previous_id": prior["version_id"] if prior else None, "created_at": at, "actor": event.actor, "reason": event.reason,
-                  "submitted": submitted, "configuration": {**config, "version_id": digest(config)},
-                  "plan_revision_id": facts["plan"]["version_id"], "snapshot_id": facts["plan"]["snapshot_id"],
-                  "source_versions": facts["plan"]["source_versions"], "input_hash": digest(facts), "result": result,
-                  "interpretation_time": "Current recorded workout policy applied to the selected frozen snapshot; no earlier prescription or calibration selection is inferred.",
-                  "handoff": {"schema_version": "workout-candidate-handoff-v1", "plan_revision_id": facts["plan"]["version_id"],
-                      "snapshot_id": facts["plan"]["snapshot_id"], "templates": facts["templates"], "calendar": facts["calendar"],
-                      "target_m": facts["plan"]["active_approved_m"], "remaining_m": facts["plan"]["remaining_m"],
-                      "priorities": list(ROLES), "date_specific_history": "result.l30_by_date; changed dates require a new frozen-input evaluation",
-                      "alternatives": "result.alternatives", "selected": "result.selected", "activation_authority": False}}
-        record["version_id"] = digest(record)
-        db.execute("INSERT INTO workout_candidate_versions VALUES (?,?,?,?,?,?,?,?)", (record["version_id"], week, record["revision"],
-            record["previous_id"], event.request_id, request_hash, encoded(record), encoded(facts)))
+    db.execute(SCHEMA)
+    prior_request = db.execute("SELECT request_hash,payload FROM workout_candidate_versions WHERE request_id=?", (event.request_id,)).fetchone()
+    if prior_request:
+        if prior_request[0] != request_hash:
+            raise planner.Conflict("This request ID already records different workout inputs.")
+        return {"record": json.loads(prior_request[1]), "replayed": True}
+    prior = current(db, week)
+    if event.expected_candidates != (prior["version_id"] if prior else None):
+        raise planner.Conflict("Workout choices changed. Reopen the current candidates before editing.")
+    at = at or availability.now()
+    facts = collect(db, week, event, at)
+    result = calculate(facts, submitted)
+    config = {k: submitted[k] for k in ("phase", "adaptation_objective", "long_run", "readiness_policy_version", "second_quality_min_spacing_s", "intensity_model", "candidate_budget")}
+    config.update(version=VERSION, evidence_status="PROVISIONAL", distance_grid_m=100,
+                  block_adjustment="Last permitted easy block first; preserve work/rest/repetition structure.")
+    record = {"schema_version": VERSION, "week": week, "revision": prior["revision"] + 1 if prior else 1,
+              "previous_id": prior["version_id"] if prior else None, "created_at": at, "actor": event.actor, "reason": event.reason,
+              "submitted": submitted, "configuration": {**config, "version_id": digest(config)},
+              "plan_revision_id": facts["plan"]["version_id"], "snapshot_id": facts["plan"]["snapshot_id"],
+              "source_versions": facts["plan"]["source_versions"], "input_hash": digest(facts), "result": result,
+              "interpretation_time": "Current recorded workout policy applied to the selected frozen snapshot; no earlier prescription or calibration selection is inferred.",
+              "handoff": {"schema_version": "workout-candidate-handoff-v1", "plan_revision_id": facts["plan"]["version_id"],
+                  "snapshot_id": facts["plan"]["snapshot_id"], "templates": facts["templates"], "calendar": facts["calendar"],
+                  "target_m": facts["plan"]["active_approved_m"], "remaining_m": facts["plan"]["remaining_m"],
+                  "priorities": list(ROLES), "date_specific_history": "result.l30_by_date; changed dates require a new frozen-input evaluation",
+                  "alternatives": "result.alternatives", "selected": "result.selected", "activation_authority": False}}
+    record["version_id"] = digest(record)
+    db.execute("INSERT INTO workout_candidate_versions VALUES (?,?,?,?,?,?,?,?)", (record["version_id"], week, record["revision"],
+        record["previous_id"], event.request_id, request_hash, encoded(record), encoded(facts)))
     return {"record": record, "replayed": False}
-
 
 def read(store, week, identity=None):
     availability.week_bounds(week)

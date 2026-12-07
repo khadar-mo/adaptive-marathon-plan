@@ -555,6 +555,19 @@ or changing these choices preserves the approved target and requires later joint
 scheduling before activation. [Workout candidate inputs and acceptance](docs/specs/p3-acceptance.md)
 describe the API, immutable replay and handoff.
 
+From **Planner → Exact-distance scheduling**, allocate the approved target in
+the selected genuine time windows. The page shows exact before/after metres,
+protected work, completed actuals, capacity proof or uncertainty, source revisions
+and saved history. Explicit provisional weights and spacing are required for
+activation. Warnings and any loss of a primary objective need a separate decision
+on that exact allocation. Adding a calendar or actual input reuses the ordinary
+background refresh path; it preserves the target and records fresh workout facts.
+
+`POST /api/scheduling/weeks/{Monday}/reallocate` accepts current P0/P3/P4 revisions
+and explicit scheduling configuration. The `/approval` route binds consent to the
+exact candidate and warning IDs. Immutable `/versions/{id}` and `/replay` routes
+retain the original evidence. See the [P4 acceptance and API contract](docs/specs/p4-acceptance.md).
+
 ## Check local storage
 
 In another terminal, run `python3 runs.py health`. It calls only `GET http://127.0.0.1:8001/health`. The server opens SQLite read-only and reads its schema. A readable database, including an empty one, returns HTTP 200 and `{"status":"ok"}`. A missing, unreadable or invalid database returns 503. The CLI exits nonzero on failure. To check health before the first import, create an empty database with `python3 -c "from pathlib import Path; Path('runs.sqlite3').touch(mode=0o600)"` in the working directory.
