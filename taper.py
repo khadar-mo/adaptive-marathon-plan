@@ -19,7 +19,8 @@ import workout_candidates as wc
 import workout_templates as wt
 import workload_inputs as wi
 
-VERSION = "taper-preparation-v1"
+VERSION = "taper-preparation-v2"
+LEGACY_VERSION = "taper-preparation-v1"
 QUALIFICATION = "approved-build-completion-v1"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS taper_policies (
@@ -252,14 +253,20 @@ def collect(db, event, at, ingress_active=False):
     context_event = progression.Prepare(request_id="taper-input-check", expected_revision=None, expected_progression=None,
         policy_version=event.policy_version, actor=event.actor, reason=event.reason, snapshot_id=event.snapshot_id,
         readiness_policy_version=chosen["config"]["readiness_policy_version"])
-    facts = planner.context(db, weeks[0], context_event, at)
-    authority = progression.input_authority(db, weeks[0], context_event, at, facts, ingress_active)
+    week_inputs = {}
+    for week in weeks:
+        facts = planner.context(db, week, context_event, at)
+        week_inputs[week] = {
+            "input_authority": progression.input_authority(db, week, context_event, at, facts, ingress_active),
+            "readiness": readiness.evaluate_in_db(db, readiness.Request(snapshot_id=event.snapshot_id,
+                policy_version=chosen["config"]["readiness_policy_version"], scope=readiness.Scope(week=week)))}
     builds = approved_builds(db, facts["snapshot"], weeks[0], chosen["config"])
-    interpreted = readiness.evaluate_in_db(db, readiness.Request(snapshot_id=event.snapshot_id,
-        policy_version=chosen["config"]["readiness_policy_version"], scope=readiness.Scope(week=weeks[0])))
+    authorities = [value["input_authority"] for value in week_inputs.values()]
+    authority = {"version": "taper-all-weeks-authority-v1", "eligible": all(p["eligible"] for p in authorities),
+                 "state": next((p["state"] for p in authorities if not p["eligible"]), "CURRENT")}
     return {"version": VERSION, "policy": chosen, "goal": goal, "weeks": weeks, "plans": plans,
             "snapshot": facts["snapshot"], "reference": reference(builds, chosen["config"]),
-            "input_authority": authority, "readiness": interpreted, "decision_time": at}
+            "input_authority": authority, "week_inputs": week_inputs, "decision_time": at}
 
 
 def material(inputs):
@@ -267,9 +274,17 @@ def material(inputs):
     builds = [{k: row[k] for k in ("week", "approved_m", "approval", "phase", "phase_version", "retrospective_approval", "completion_ratio", "eligible", "reasons")}
               | {"actuals": [{k:v for k,v in a.items() if k!="source_url"} for a in row["accounting"]["actuals"]], "complete": row["accounting"]["closed_week_complete"],
                  "coverage": row["accounting"]["coverage"], "processing": row["accounting"]["processing"]} for row in ref["evaluated"]]
-    return {"policy": inputs["policy"]["version_id"], "goal": inputs["goal"]["version_id"], "builds": builds,
-            "current_input_hash": inputs["input_authority"].get("current_input_hash"),
-            "input_state": inputs["input_authority"]["state"], "readiness": inputs["readiness"]["state"]}
+    base = {"policy": inputs["policy"]["version_id"], "goal": inputs["goal"]["version_id"], "builds": builds}
+    if inputs["version"] == LEGACY_VERSION:
+        # Saved v1 records remain reproducible; only new v2 decisions use all
+        # taper weeks. This branch never evaluates current evidence or consents.
+        return {**base, "current_input_hash": inputs["input_authority"].get("current_input_hash"),
+                "input_state": inputs["input_authority"]["state"], "readiness": inputs["readiness"]["state"]}
+    return {**base, "version": VERSION, "week_inputs": {
+        week: {"authority": {key: value["input_authority"].get(key) for key in ("eligible", "state", "selected_input_hash", "current_input_hash")},
+               "selected_readiness": value["readiness"]["state"],
+               "current_readiness": (value["input_authority"]["current_readiness"] or value["readiness"])["state"]}
+        for week, value in inputs["week_inputs"].items()}}
 
 
 def calculate(inputs):
@@ -281,14 +296,30 @@ def calculate(inputs):
         reasons.append(inputs["input_authority"]["state"])
     warnings = [{"code": "PROVISIONAL_TAPER_POLICY", "explanation": "This curve and completion definition are explicit provisional choices, not an individually optimal taper."},
                 {"code": "SEPARATE_SCHEDULE_REVIEW", "explanation": "Target consent does not approve a workout allocation. Preserve supported intensity in shorter explicit templates; changes to quality or session count remain visible and separately reviewed."}]
-    if inputs["readiness"]["state"] != "ORDINARY":
-        warnings.append({"code": "READINESS_REVIEW", "explanation": "Readiness is " + inputs["readiness"]["state"] + "; accepting taper distance does not clear pain, illness or missing evidence."})
+    by_week = {}
+    if inputs["version"] == LEGACY_VERSION:
+        readiness_state = inputs["readiness"]["state"]
+        if readiness_state != "ORDINARY":
+            warnings.append({"code": "READINESS_REVIEW", "explanation": "Readiness is " + readiness_state + "; accepting taper distance does not clear pain, illness or missing evidence."})
+    else:
+        for week, value in inputs["week_inputs"].items():
+            authority = value["input_authority"]
+            current = authority["current_readiness"] or value["readiness"]
+            by_week[week] = {"selected": value["readiness"], "current": current, "input_authority": authority}
+            if current["state"] != "ORDINARY":
+                warnings.append({"code": "READINESS_REVIEW", "week": week,
+                    "explanation": "Week " + week + " readiness is " + current["state"] + "; accepting taper distance does not clear pain, illness or missing evidence."})
+        states = {v["current"]["state"] for v in by_week.values()}
+        readiness_state = next(iter(states)) if len(states) == 1 else "REVIEW_BY_WEEK"
     key = digest(material(inputs))
     warnings = [{**w, "warning_id": digest({"material": key, **w})} for w in warnings]
-    return {"status": "REVIEW" if reasons else "PENDING_APPROVAL", "reference": reference_value,
+    result = {"status": "REVIEW" if reasons else "PENDING_APPROVAL", "reference": reference_value,
             "reasons": reasons, "warnings": warnings, "weeks": [], "goal_version": inputs["goal"]["version_id"],
-            "race_event": inputs["policy"]["race_event"], "readiness": inputs["readiness"]["state"],
+            "race_event": inputs["policy"]["race_event"], "readiness": readiness_state,
             "limits": "No pre-taper overload or fueling dose is generated. Exact approved targets remain until explicit consent."}
+    if inputs["version"] != LEGACY_VERSION:
+        result["readiness_by_week"] = by_week
+    return result
 
 
 def append(db, prior, submitted, inputs, result, at, operation, decision=None):
@@ -453,7 +484,7 @@ def replay(store, identity):
         if not row:
             raise KeyError("Taper review not found.")
         record, inputs = json.loads(row[0]), json.loads(row[1])
-        if record["schema_version"] != VERSION:
+        if record["schema_version"] not in (LEGACY_VERSION, VERSION):
             return {"version_id": identity, "status": "REQUIRES_RECORDED_CODE"}
         same = digest(inputs) == record["input_hash"] and digest(calculate(inputs)) == record["calculation_hash"] and digest({k: v for k, v in record.items() if k != "version_id"}) == identity
     for week in record["result"]["weeks"]:

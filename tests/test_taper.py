@@ -3,6 +3,8 @@ from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
 import json
+import gzip
+from pathlib import Path
 
 import pytest
 
@@ -258,3 +260,71 @@ async def test_w4_80_to_60_48_40_and_existing_recovery_policy_survives_calendar_
         assert (await client.get('/api/recovery/weeks/' + week + '/versions/' + recovery['version_id'])).json() == recovery
         for path, record in (('/api/recovery/weeks/' + week, response), ('/api/planner/weeks/' + week, current), ('/api/scheduling/weeks/' + week, schedule)):
             assert (await client.get(path + '/versions/' + record['version_id'] + '/replay')).json()['status'] == 'IDENTICAL'
+
+
+@pytest.mark.parametrize('affected_week', ['2027-03-01', '2027-03-08'])
+async def test_later_week_pain_invalidates_stale_taper_and_requires_current_warnings(history, affected_week):
+    from test_readiness import scale, policy, preweek
+    async with server() as client:
+        await build_history(client)
+        await scale(client); await policy(client)
+        reports = {}
+        for week in ('2027-02-22', '2027-03-01', '2027-03-08'):
+            reports[week] = (await post(client, '/api/context/records', preweek(week=week, source_id='ordinary-' + week,
+                reported_at=datetime.now(timezone.utc).isoformat())))['records'][0]
+        await post(client, '/api/planner/input-refresh', {})
+        await configure(client, config={'completion_fraction': '.90', 'allow_retrospective_approvals': True, 'readiness_policy_version': 'fixture-readiness-v1'})
+        first = (await post(client, '/api/taper/proposals', await preparation(client)))['record']
+        assert first['result']['readiness'] == 'ORDINARY'
+        goal = (await client.get('/api/runner-settings/goal')).json()['current']
+        await post(client, '/api/context/records', preweek(week=affected_week, source_id='ordinary-' + affected_week,
+            reported_at=datetime.now(timezone.utc).isoformat(), attention=['distinct_pain'],
+            supersedes=reports[affected_week]['version_id'], correction_reason='New synthetic pain report'))
+        endpoint = '/api/taper/weeks/' + affected_week + '/approval'
+        assert (await client.post(endpoint, json=consent(first, affected_week))).status_code == 409
+        await post(client, '/api/planner/input-refresh', {})
+        automatic = (await client.get('/api/taper')).json()['current']
+        # An older snapshot can still be inspected, but cannot authorize a
+        # later-week target simply because the first week's report is unchanged.
+        stale = (await post(client, '/api/taper/proposals', await preparation(client,
+            request_id='inspect-stale-later-week', snapshot_id=first['snapshot_id'])))['record']
+        plan = (await client.get('/api/planner/weeks/' + affected_week)).json()['current']
+        stale_consent = consent(automatic, affected_week, request_id='stale-later-consent', expected_taper=stale['version_id'],
+            expected_revision=plan['version_id'], candidate_id=plan['proposal']['candidate_id'],
+            warning_ids=[w['warning_id'] for w in stale['result']['warnings']])
+        rejected = await client.post(endpoint, json=stale_consent)
+        assert rejected.status_code == 409, 'An unchanged first-week report authorized a stale later-week target.'
+        assert (await client.get('/api/planner/weeks/' + affected_week)).json()['current'] == plan
+        assert automatic['version_id'] != first['version_id'] and automatic['operation'] == 'AUTOMATIC_REVIEW'
+        assert stale['result']['status'] == 'REVIEW' and all(w['status'] == 'REVIEW' for w in stale['result']['weeks'])
+        evidence = stale['result']['readiness_by_week'][affected_week]
+        assert evidence['selected']['state'] == 'ORDINARY' and evidence['current']['state'] == 'PAIN_OR_ILLNESS_REVIEW'
+        assert evidence['input_authority']['state'] == 'SUPERSEDED_INPUTS'
+        assert automatic['result']['readiness_by_week'][affected_week]['current']['state'] == 'PAIN_OR_ILLNESS_REVIEW'
+        assert automatic['result']['readiness_by_week']['2027-02-22']['current']['state'] == 'ORDINARY'
+        current = (await post(client, '/api/taper/proposals', await preparation(client, request_id='current-later-week')))['record']
+        warning = next(w for w in current['result']['warnings'] if w['code'] == 'READINESS_REVIEW' and w['week'] == affected_week)
+        assert 'PAIN_OR_ILLNESS_REVIEW' in warning['explanation']
+        raw = consent(current, affected_week, request_id='current-later-consent')
+        assert (await client.post(endpoint, json={**raw, 'warning_ids': [w for w in raw['warning_ids'] if w != warning['warning_id']]})).status_code == 422
+        approved = (await post(client, endpoint, raw))['record']
+        actual = (await client.get('/api/planner/weeks/' + affected_week)).json()['current']
+        expected = 29400 if affected_week == '2027-03-01' else 24500
+        assert actual['active_approved_m'] == expected and actual['activation_status'] == 'BLOCKED'
+        assert (await client.get('/api/runner-settings/goal')).json()['current'] == goal
+        for record in (first, automatic, stale, current, approved):
+            assert (await client.get('/api/taper/versions/' + record['version_id'])).json() == record
+            assert (await client.get('/api/taper/versions/' + record['version_id'] + '/replay')).json()['status'] == 'IDENTICAL'
+        html = (await client.get('/taper', params={'version': stale['version_id']})).text
+        assert 'Evidence for every taper week' in html and affected_week in html and 'PAIN_OR_ILLNESS_REVIEW' in html
+
+
+def test_genuine_v1_frozen_calculation_stays_identical_after_all_week_authority_upgrade():
+    fixture = json.loads(gzip.decompress((Path(__file__).parent / 'fixtures/taper-v1-6a560b6.json.gz').read_bytes()))
+    record, inputs = fixture['record'], fixture['inputs']
+    assert fixture['synthetic_only'] and fixture['source_commit'].startswith('6a560b6')
+    assert record['schema_version'] == inputs['version'] == taper.LEGACY_VERSION
+    assert taper.digest(inputs) == record['input_hash']
+    assert taper.digest(taper.material(inputs)) == record['material_hash']
+    assert taper.digest(taper.calculate(inputs)) == record['calculation_hash']
+    assert taper.digest({k: v for k, v in record.items() if k != 'version_id'}) == record['version_id']

@@ -437,7 +437,7 @@ def save_in_db(db, week, raw, *, at=None, progression=None, scheduling=None, rec
             and prior["proposal"].get("policy_version")=="recovery-adaptation-v1" and not recovery_approval):
         raise ValueError("Approve this recovery reduction through its current recovery review, including its warnings and input check.")
     if (isinstance(event, Approval) and (prior or {}).get("proposal")
-            and prior["proposal"].get("policy_version") == "taper-preparation-v1" and not taper_approval):
+            and prior["proposal"].get("policy_version") in ("taper-preparation-v1", "taper-preparation-v2") and not taper_approval):
         raise ValueError("Approve this taper target through its current taper review, including its reference and input check.")
     at = wi.utc(at or availability.now())
     if isinstance(event, ContextEvent):

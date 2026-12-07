@@ -63,6 +63,12 @@ def taper_page(state, record, chosen, historical=False):
             body += f'<tr><th><a href="/planner?week={week["week"]}">{week["week"]}</a></th><td>{amount(week["candidate_m"])}</td><td>{amount(week["active_approved_m"])}</td><td>{e(week["status"])}</td></tr>'
         body += '</tbody></table></div><ul>' + ''.join(f'<li>{e(w["explanation"])}</li>' for w in result['warnings']) + '</ul>'
         body += detail('Qualification, exclusions and exact source revisions', result['reference'])
+        if result.get('readiness_by_week'):
+            body += '<h3>Evidence for every taper week</h3>'
+            body += table(['Week', 'Selected evidence', 'Current readiness', 'Source authority'], [
+                [e(week), e(value['selected']['state']), e(value['current']['state']), e(value['input_authority']['state'])]
+                for week, value in result['readiness_by_week'].items()])
+            body += detail('Weekly readiness evidence and source comparison', result['readiness_by_week'])
         body += detail('Recorded taper decision and race event', {k: record[k] for k in ('operation', 'created_at', 'snapshot_id', 'policy_version', 'goal_version', 'decision')} | {'race_event': result['race_event']})
         body += f'<p><a href="/api/taper/versions/{record["version_id"]}/replay">Replay this taper review</a></p></section>'
     else:

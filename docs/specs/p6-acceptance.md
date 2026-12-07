@@ -41,7 +41,11 @@
    change a future target under the approval rules. A later schedule-only edit
    preserves the exact approved tapered metres or returns CONFLICT.” Dedicated
    consent binds the current P6 review, policy, source evidence, P0 revision,
-   candidate and complete warning set. A general P0 approval or a P2 BUILD grant
+   candidate and complete warning set. Calculation v2 checks source authority
+   and readiness separately for every proposed week. A later week's correction
+   invalidates old evidence even when the first week is unchanged; current
+   concerns appear as dated warnings bound to the exact consent. A general P0
+   approval or a P2 BUILD grant
    cannot approve this generated taper proposal. Old successful retries return
    their original receipt without reapplying it. Target approval continues P3/P4
    and an existing P5 policy in the same transaction; cached BUILD choices are
@@ -185,3 +189,30 @@ suite with Python 3.14 and requires browser execution. A dependency emits the
 existing OpenTelemetry deprecation warning; there are no application console
 errors in the successful browser flows. Runtime services use owned random
 loopback ports and temporary synthetic stores and are stopped after checks.
+
+The first PR head `d34547b` passed 280 affected local tests and all 1,002 CI
+tests. Independent review then found that v1 checked only the first taper
+week's source authority/readiness. The v2 correction has public regressions for
+both 1 March and 8 March: an older snapshot is REVIEW and cannot authorize the
+target; the current snapshot exposes the later pain report and requires its
+specific warning. Reverting to first-week-only checks reproduces the defect
+(HTTP 200 instead of the required 409). The UI shows selected and current
+readiness and source authority for each week.
+
+Version dispatch retains genuine v1 frozen material/calculation hashes. The
+portable `tests/fixtures/taper-v1-6a560b6.json.gz` contains synthetic inputs
+captured before the correction, not inputs rewritten as v1 by new code. A
+normal-HTTP upgrade check on a read-only backup of the coordinator's genuine
+v1/P5 fixture preserved and replayed all 68 saved P0/P3/P4/P5/P6 records. Its
+24,500 m current/80,000 m original race-week targets stayed unchanged; generic
+old-v1 approval returned 422, stale dedicated approval returned 409, and the
+previous successful approval retry returned its old receipt without reapplying.
+New reviews use `taper-preparation-v2`; both v1 and v2 generated proposals retain
+the dedicated approval guard. Final v2 review and CI remain required.
+
+Correction validation: 50 tests passed with actual Chromium and the production
+timer using `python -m pytest -q tests/test_taper.py
+tests/test_preparation_events.py tests/test_preparation_browser.py
+tests/test_planner.py tests/test_recovery_refresh.py`. The genuine v1 upgrade
+check and the first-week-only negative control also passed their expected
+oracles. Only the existing dependency deprecation warning was emitted.

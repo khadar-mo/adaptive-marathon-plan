@@ -566,3 +566,14 @@ The [ten-item P6 acceptance record](p6-acceptance.md) maps normative fixtures,
 API/Chromium evidence and remaining limits. Final-head review and CI remain merge
 gates; athlete acceptance, personal prediction validity, nutritional research and
 causal coaching benefit remain unverified.
+
+Independent P6 review identified a later-week authority gap despite the first
+PR head's 1,002 passing CI tests. Calculation v2 now checks all proposed weeks'
+source authority and readiness, binds their current warning IDs to consent and
+shows selected/current weekly evidence. Public March 1/March 8 pain-correction
+regressions reject stale snapshots and require the current warning. A negative
+control reproduces the original stale approval. Explicit legacy calculation
+dispatch preserves genuine v1 replay; an isolated normal-HTTP upgrade preserved
+and replayed 68 saved decisions and the 24,500/80,000 m target distinction. Old
+pending v1 consent requires a fresh review, while successful old retries remain
+receipt-only. Corrected-commit review and CI are still merge gates.
