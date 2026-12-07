@@ -67,7 +67,7 @@ def exact_report(db, identity, at):
     if row is None:
         raise ValueError("The exact completed-run fueling report is unavailable.")
     report = context_data.decorate(db, row, at)
-    if wi.stamp(report["reported_at"]) > wi.stamp(at):
+    if not report["eligible_at_cutoff"] or wi.stamp(report["reported_at"]) > wi.stamp(at):
         raise ValueError("A future-dated fueling report cannot establish completion.")
     return report
 
@@ -102,9 +102,11 @@ def save(store, week, session_id, raw):
             if (not actual or report["activity_id"] != event.actual_activity_id or source["activity_id"] != event.actual_activity_id
                     or source["canonical_version_id"] != actual["canonical_version_id"]):
                 raise ValueError("Use the exact completed activity/source from this prescription's week. A current alias is not historical linkage proof.")
+            if target["kind"] == "MARATHON_EVENT" and actual["local_date"] != target["prescription"]["local_date"]:
+                raise ValueError("A marathon practice completion must link the actual on the race date.")
             if event.practice_status == "COMPLETED" and report["practice_status"] != "COMPLETED":
                 raise ValueError("The selected completed-run report does not establish completed practice.")
-            completion = {"snapshot_id": event.actual_snapshot_id, "activity": actual,
+            completion = {"snapshot_id": event.actual_snapshot_id, "activity": actual, "evidence_known_at_link": at,
                           "report": report, "linked_at": at, "link_actor": event.actor, "link_reason": event.reason}
         record = {"schema_version": VERSION, "record_id": record_id, "week": week, "revision": previous["revision"] + 1 if previous else 1,
                   "previous_id": previous["version_id"] if previous else None, "created_at": at, "submitted": submitted,
@@ -125,9 +127,30 @@ def projected(db, record, at):
         return {"practice_status": record["practice_status"], "completed_report": None, "state": "NO_ACTUAL_LINK"}
     report = completion["report"]
     row = db.execute("SELECT id FROM context_versions WHERE record_id=? AND known_at<=? ORDER BY revision DESC LIMIT 1", (report["record_id"], at)).fetchone()
-    latest = exact_report(db, row[0], at) if row else None
-    return {"practice_status": latest["practice_status"] if latest else "UNKNOWN", "completed_report": latest,
-            "state": "CURRENT_EXACT_REPORT_FAMILY" if latest else "UNKNOWN",
+    try:
+        latest = exact_report(db, row[0], at) if row else None
+    except ValueError:
+        return {"practice_status": "UNKNOWN", "completed_report": None, "state": "CURRENT_REPORT_WITHHELD",
+                "original_linked_report_version": report["version_id"], "reason": "The latest correction is not eligible at this cutoff; it does not establish completed practice."}
+    related = []
+    # Preserve distinct report families even when one was explicitly linked.
+    # Only the original activity/canonical pair is an identity proof; aliases
+    # learned later do not make another report historical evidence for this run.
+    rows = db.execute("""SELECT v.* FROM context_versions v JOIN context_records r ON r.id=v.record_id
+        JOIN (SELECT record_id,max(revision) revision FROM context_versions WHERE known_at<=? GROUP BY record_id) h
+        ON h.record_id=v.record_id AND h.revision=v.revision WHERE r.kind='fueling' ORDER BY v.id""", (at,))
+    for row in rows:
+        value = json.loads(row["payload"])
+        source = value["target_at_entry"]
+        if source["activity_id"] == completion["activity"]["activity_id"] and source["canonical_version_id"] == completion["activity"]["canonical_version_id"]:
+            try:
+                related.append(exact_report(db, row["id"], at))
+            except ValueError:
+                pass  # Future-reported entries are not current completion evidence.
+    multiple = len(related) > 1
+    return {"practice_status": latest["practice_status"] if latest and not multiple else "UNKNOWN", "completed_report": latest,
+            "state": "MULTIPLE_REPORTS" if multiple else "CURRENT_EXACT_REPORT_FAMILY" if latest else "UNKNOWN",
+            "reports": related, "uncertainty": "Distinct reports are retained; the link does not resolve their disagreement." if multiple else None,
             "original_linked_report_version": report["version_id"], "identity_basis": "The original exact report family; no current alias grouping or silent selection among unrelated reports."}
 
 

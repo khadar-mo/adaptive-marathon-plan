@@ -137,6 +137,7 @@ def save_policy(store, raw):
         if event.expected_revision != (old["version_id"] if old else None):
             raise planner.Conflict("The taper policy changed. Reload its current revision.")
         at = availability.now()
+        readiness.policy(db, event.config.readiness_policy_version)
         goal = runner_settings.read_record(db, "goal", as_of=at)
         link = None
         if event.race_activity_id is not None:

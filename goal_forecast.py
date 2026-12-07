@@ -1,5 +1,5 @@
 """Read-only goal evidence; an outcome's qualification never qualifies a predictor."""
-from decimal import Decimal, localcontext
+from decimal import Decimal, InvalidOperation, localcontext
 from zoneinfo import ZoneInfo
 
 import availability
@@ -29,13 +29,19 @@ def calculate(goal, snapshot, prediction=None):
     # are deliberately not accepted as a substitute.
     qualification = (prediction or {}).get("predictor_qualification") or {}
     interval = (prediction or {}).get("prediction_interval") or {}
+    try:
+        lower, point, upper = [Decimal(str(value)) for value in (interval.get("lower_seconds"), (prediction or {}).get("qualified_predicted_seconds"), interval.get("upper_seconds"))]
+        usable_interval = all(v.is_finite() for v in (lower, point, upper)) and 0 < lower <= point <= upper
+    except (InvalidOperation, ValueError, TypeError):
+        usable_interval = False
     qualified = bool(prediction and validation.get("personal_prediction") == "VALIDATED"
                      and prediction.get("personal_validity") == "VALIDATED"
                      and qualification.get("status") == "PERSONALLY_EVALUATED"
                      and qualification.get("validation_record_id")
+                     and prediction.get("model_version")
                      and qualification.get("model_version") == prediction.get("model_version")
                      and interval.get("status") == "CALIBRATED"
-                     and prediction.get("qualified_predicted_seconds") is not None)
+                     and usable_interval)
     return {"version": VERSION, "goal": goal, "original_goal": runner_settings.original("goal"),
             "status": "QUALIFIED_FORECAST" if qualified else "FORECAST_UNAVAILABLE",
             "interpretation": "PERSONALLY_EVALUATED" if qualified else "EXPERIMENTAL",
@@ -52,6 +58,8 @@ def calculate(goal, snapshot, prediction=None):
 
 def in_db(db, *, snapshot_id=None, goal_version=None, at=None):
     at = wi.utc(at or availability.now())
+    if wi.stamp(at) > wi.stamp(availability.now()):
+        raise ValueError("A historical goal-evidence cutoff cannot be in the future.")
     goal = runner_settings.read_record(db, "goal", version_id=goal_version, as_of=at)
     if goal is None:
         raise KeyError("Goal revision not found at this cutoff.")

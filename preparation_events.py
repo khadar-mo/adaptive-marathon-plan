@@ -82,3 +82,8 @@ def process(db, store, sources, snapshot_id, at):
 
 def receipts(db):
     return [json.loads(r[0]) for r in db.execute("SELECT payload FROM preparation_receipts ORDER BY rowid DESC LIMIT 100")] if wi.table(db, "preparation_receipts") else []
+
+
+def receipt(db, identity):
+    row = db.execute("SELECT payload FROM preparation_receipts WHERE source_id=?", (identity,)).fetchone() if wi.table(db, "preparation_receipts") else None
+    return json.loads(row[0]) if row else None

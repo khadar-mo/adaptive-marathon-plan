@@ -585,6 +585,22 @@ Saved decisions, precise configuration, previous reviews and replay remain
 inspectable. See the [P5 acceptance and API contract](docs/specs/p5-acceptance.md)
 for configuration, missingness and approval boundaries.
 
+From **Planner → Taper preparation**, set an explicit substantial-completion
+policy and a provisional two- or three-week reduction curve. The review selects
+the last three eligible approved BUILD weeks; missing evidence keeps it in
+review. Each generated target needs its own exact approval. Later calendar
+changes keep the approved tapered metres or expose a conflict. The separate
+marathon event and its explicitly linked actual stay outside training targets.
+
+**Goal and evidence** keeps the original 9,000-second goal, observed performances,
+current estimates and training context separate. The optional review is due on
+7 February 2027; only an explicit goal decision changes the target. Today's
+predictors remain experimental, with no qualified gap or success odds.
+**Optional planned fueling** records runner-owned practice and exact links to
+completed-run reports, without generated intake doses or a missing-data penalty.
+The normal background worker records due reviews once, including after restart.
+See the [P6 acceptance and API contract](docs/specs/p6-acceptance.md).
+
 ## Check local storage
 
 In another terminal, run `python3 runs.py health`. It calls only `GET http://127.0.0.1:8001/health`. The server opens SQLite read-only and reads its schema. A readable database, including an empty one, returns HTTP 200 and `{"status":"ok"}`. A missing, unreadable or invalid database returns 503. The CLI exits nonzero on failure. To check health before the first import, create an empty database with `python3 -c "from pathlib import Path; Path('runs.sqlite3').touch(mode=0o600)"` in the working directory.
