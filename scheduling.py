@@ -4,7 +4,7 @@ from datetime import timedelta
 import json
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_serializer
 
 import availability
 from availability import digest, encoded, Input
@@ -32,6 +32,10 @@ class Weights(Input):
     strength_adjacency: wt.Quantity
     moved: wt.Quantity
 
+    @field_serializer("*")
+    def decimal_strings(self,value):
+        return format(value,"f")
+
 
 class Strength(calendar_fit.Occupied):
     kind: Literal["NON_RUNNING"] = "NON_RUNNING"
@@ -39,13 +43,17 @@ class Strength(calendar_fit.Occupied):
 
 class Configuration(Input):
     weights: Weights | None = None
-    minimum_session_spacing_s: wt.Quantity | None = None
-    quality_spacing_s: wt.Quantity | None = None
-    strength_spacing_s: wt.Quantity | None = None
+    minimum_session_spacing_s: wt.Quantity | None = Field(default=None,le=604800)
+    quality_spacing_s: wt.Quantity | None = Field(default=None,le=604800)
+    strength_spacing_s: wt.Quantity | None = Field(default=None,le=604800)
     maximum_easy_sessions: int = Field(default=7, ge=0, le=10)
     search_budget: int = Field(default=2000, ge=0, le=20000)
     fixed_starts: dict[wt.Key, calendar_fit.Instant] = Field(default_factory=dict, max_length=16)
     strength_sessions: list[Strength] = Field(default_factory=list, max_length=32)
+
+    @field_serializer("minimum_session_spacing_s","quality_spacing_s","strength_spacing_s")
+    def decimal_strings(self,value):
+        return format(value,"f") if value is not None else None
 
 
 class Reallocate(planner.Event):
@@ -96,7 +104,8 @@ def collect(db, week, event, at, ingress_active=False):
     for record in records:
         if record["kind"] != "strength" or record["status"] == "not_completed":
             continue
-        if not first <= availability.calendar_day(record["local_date"]) < last:
+        lookback=max(86400,calendar_fit.whole_seconds(event.config.strength_spacing_s or "0"))
+        if not first-timedelta(days=(lookback+86399)//86400) <= availability.calendar_day(record["local_date"]) < last:
             continue
         if not record.get("observed_at") or record.get("duration_s") is None:
             unknown.append(record["version_id"])
@@ -150,6 +159,9 @@ def disposition(facts,result,config,approved=False):
     if not facts["current_inputs"]["eligible"]: blockers.append(facts["current_inputs"]["state"])
     if config["weights"] is None or any(config[k] is None for k in ("minimum_session_spacing_s","quality_spacing_s","strength_spacing_s")):
         blockers.append("SCHEDULING_POLICY_UNCONFIGURED")
+    policy=facts["candidate"]["submitted"]
+    if facts["plan"]["remaining_m"] and (policy["phase"]=="UNKNOWN" or not policy["adaptation_objective"] or policy["long_run"] is None):
+        blockers.append("WORKOUT_POLICY_UNCONFIGURED")
     if facts["unknown_strength"]: blockers.append("STRENGTH_TIME_UNKNOWN")
     if facts["workouts"]["readiness"]["state"] in ("PAIN_OR_ILLNESS_REVIEW","PERSISTENT_CONCERN"):
         blockers.append("H0_REVIEW_REQUIRED")
@@ -214,6 +226,17 @@ def prepare_in_db(db,week,raw,*,at=None,ingress_active=False):
     prior=current(db,week)
     if event.expected_schedule!=(prior["version_id"] if prior else None): raise planner.Conflict("The allocation changed. Reopen its current revision.")
     at=at or availability.now()
+    # Editing an existing allocation advances P0. Its old P3 handoff remains
+    # invalid; record an actual fresh P3 evaluation on that exact new P0 before
+    # consuming it. This retains all explicit policy, dates and chosen options.
+    candidates=wc.current(db,week)
+    if (prior and prior["planner_revision_id"]==event.expected_revision and candidates
+            and candidates["version_id"]==event.candidates_version
+            and candidates["plan_revision_id"]!=event.expected_revision):
+        fresh=wc.prepare_in_db(db,week,{**candidates["submitted"],"request_id":"schedule-p3-"+digest(submitted),
+            "expected_revision":event.expected_revision,"expected_candidates":candidates["version_id"],
+            "actor":event.actor,"reason":"Reevaluate saved explicit workout choices for this allocation edit."},at=at)["record"]
+        event=event.model_copy(update={"candidates_version":fresh["version_id"]})
     facts=collect(db,week,event,at,ingress_active)
     result=schedule_solver.solve(facts,submitted["config"])
     # The independent fixed checker is an additional certificate, not authority
@@ -221,6 +244,8 @@ def prepare_in_db(db,week,raw,*,at=None,ingress_active=False):
     if result["status"]=="FEASIBLE" and result["sessions"]:
         query=calendar_fit.Check.model_validate({**facts["calendar_query"],"sessions":[{k:s[k] for k in ("session_id","template_id","template_version_id","distances_m")} for s in result["sessions"]],"search_budget":20000})
         result["fixed_calendar_check"]=calendar_fit.check_calendar(db,query)
+        if result["fixed_calendar_check"]["status"]=="IMPOSSIBLE":
+            raise ValueError("The independent fixed-session check contradicted the selected witness; allocation remains uncommitted.")
     else: result["fixed_calendar_check"]=None
     result["candidate_id"]=digest({"inputs":digest(facts),"allocation":result})
     result["warnings"]=warnings_for(facts,result,result["candidate_id"])
@@ -228,6 +253,8 @@ def prepare_in_db(db,week,raw,*,at=None,ingress_active=False):
 
 
 def reallocate_week(store,week,raw):
+    availability.week_bounds(week)
+    Reallocate.model_validate(raw)
     with store.connect(create=True,write=True) as db:
         return prepare_in_db(db,week,raw,ingress_active=bool(store.active_provider_attempts))
 
@@ -235,12 +262,21 @@ def reallocate_week(store,week,raw):
 def approve(store,week,raw):
     event=Approve.model_validate(raw)
     with store.connect(create=True,write=True) as db:
+        if wi.table(db,"scheduling_versions"):
+            replay=db.execute("SELECT payload FROM scheduling_versions WHERE request_id=?",(event.request_id,)).fetchone()
+            if replay:
+                record=json.loads(replay[0]); decision=record.get("decision") or {}
+                if record["week"]!=week or any(decision.get(k)!=v for k,v in event.model_dump().items()):
+                    raise planner.Conflict("Request ID already records a different allocation action.")
+                return {"record":record,"replayed":True}
         prior=current(db,week)
         if not prior or prior["version_id"]!=event.expected_schedule or prior["result"]["candidate_id"]!=event.candidate_id:
             raise planner.Conflict("This allocation is no longer the current candidate.")
         plan=planner.current(db,week)
         if plan["version_id"]!=event.expected_revision or plan["version_id"]!=prior["planner_revision_id"]:
             raise planner.Conflict("The plan changed after this allocation.")
+        if (wc.current(db,week) or {}).get("version_id")!=prior["candidate_version_id"]:
+            raise planner.Conflict("Workout choices changed after this allocation. Reallocate before approving.")
         if set(event.warning_ids)!={w["warning_id"] for w in prior["result"]["warnings"]}:
             raise ValueError("Explicitly acknowledge every warning on this exact allocation.")
         facts=json.loads(db.execute("SELECT inputs FROM scheduling_versions WHERE id=?",(prior["version_id"],)).fetchone()[0])

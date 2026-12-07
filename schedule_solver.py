@@ -7,7 +7,7 @@ bounds may establish that; soft optimality is reported independently.
 from collections import Counter
 from datetime import datetime, time, timedelta
 from fractions import Fraction
-from itertools import product, permutations
+from itertools import product, combinations_with_replacement, groupby
 from zoneinfo import ZoneInfo
 
 import availability
@@ -19,6 +19,26 @@ import workload_inputs as wi
 VERSION = "exact-schedule-enumeration-v1"
 LONDON = ZoneInfo(availability.ZONE)
 QUALITY = {"PRIMARY_QUALITY", "SECOND_QUALITY", "LONG_RUN"}
+
+
+def unique_orders(items):
+    """Yield multiset orders directly: ten identical easy slots have one order."""
+    values={}
+    counts=Counter()
+    for item in items:
+        key=(item["template"]["version_id"],item["date"],item["low"],item["high"],item["preferred"],item["fixed_start"])
+        values[key]=item;counts[key]+=1
+    keys=sorted(values,key=str)
+    def walk(prefix):
+        if len(prefix)==len(items):
+            yield prefix
+            return
+        for key in keys:
+            if counts[key]:
+                counts[key]-=1
+                yield from walk([*prefix,values[key]])
+                counts[key]+=1
+    yield from walk([])
 
 
 def bounds(template):
@@ -75,6 +95,10 @@ def make_options(facts, config):
     for chosen in submitted["templates"]:
         t = templates[chosen["template_version_id"]]
         role = t["role"]
+        if role == "SECOND_QUALITY" and role not in selected:
+            # P3's conditional readiness/spacing decision has no automatic
+            # permission to introduce a second hard workout at scheduling time.
+            continue
         low, high = bounds(t)
         original = selected.get(role)
         desired = submitted["choices"].get(role)
@@ -85,7 +109,7 @@ def make_options(facts, config):
             policy = submitted["long_run"]
             if not policy:
                 continue
-            distances = range(max(low, policy["minimum_m"]), min(high, policy["maximum_m"])+1, 100)
+            distances = range(((max(low, policy["minimum_m"])+99)//100)*100, min(high, policy["maximum_m"])+1, 100)
         for day in chosen["dates"]:
             for distance in distances:
                 if desired and original and (day != original["date"] or distance is not None and distance != original["distance_m"]):
@@ -97,7 +121,7 @@ def make_options(facts, config):
                     continue
                 preferred = original["distance_m"] if original and original["template_version_id"] == t["version_id"] else t["accounting"]["total_m"]
                 result[role].append({"template": t, "date": day, "low": lo, "high": hi,
-                    "preferred": max(lo, min(hi, preferred)), "original_date": original["date"] if original else day,
+                    "preferred": max(lo, min(hi, preferred)), "original_m":preferred, "original_date": original["date"] if original else day,
                     "fixed_start": fixed.get(t["template_id"]),
                     "split": role == "EASY" and all(b["allow_split"] for b in t["blocks"] if b["distance_m"] or b["max_m"])})
     for role in result:
@@ -143,6 +167,11 @@ def layout(items, distances, windows, config, facts):
                 return None
             start = fixed
         end = start + timedelta(seconds=seconds)
+        if t["role"] in QUALITY and any(
+                start < wi.stamp(s["end_utc"])+timedelta(seconds=strength_gap)
+                and end+timedelta(seconds=strength_gap) > wi.stamp(s["start_utc"])
+                for s in facts["strength_intervals"]):
+            return None
         counts[day] += 1
         if start >= midnight_end or end > b or counts[day] > caps.get(day, 0):
             return None
@@ -250,6 +279,13 @@ def solve(facts, config):
     max_starts=sum(d["remaining_starts"] or 0 for d in facts["calendar"].get("start_day_limits",[]))
     completed_roles={ref.removeprefix("role:") for s in plan["sessions"] if s["actual_activity_id"] is not None for ref in s["source_refs"] if ref.startswith("role:")}
     best, best_key, nodes, stopped = None,None,0,False
+    def spend():
+        nonlocal nodes,stopped
+        if nodes>=config["search_budget"]:
+            stopped=True
+            return False
+        nodes+=1
+        return True
     # Each fallback is visited only after configurations preserving the higher
     # objective; its loss is an explicit significant-change approval requirement.
     def shapes():
@@ -259,11 +295,10 @@ def solve(facts, config):
             for long,quality,second in product(longs,qualities,[*options["SECOND_QUALITY"],None]):
                 core=[s for s in (long,quality,second) if s]
                 for count in range(min(max_starts-len(core),config["maximum_easy_sessions"])+1):
-                    for easy in product(options["EASY"],repeat=count):
+                    for easy in combinations_with_replacement(options["EASY"],count):
+                        if not spend(): return
                         keys=[s["template"]["template_id"] for s in easy]
                         if any(keys.count(s["template"]["template_id"])>1 and not s["split"] for s in easy):
-                            continue
-                        if list(easy) != sorted(easy,key=lambda s:(s["date"],s["template"]["template_id"])):
                             continue
                         yield core+list(easy),(int(lost_long and "LONG_RUN" not in completed_roles),int(lost_quality and "PRIMARY_QUALITY" not in completed_roles))
     for shape,lost in shapes():
@@ -271,13 +306,24 @@ def solve(facts, config):
             break
         if not shape or sum(s["low"] for s in shape)>remaining or sum(s["high"] for s in shape)<remaining:
             continue
+        counts=Counter(s["date"] for s in shape)
+        caps={d["date"]: d["remaining_starts"] or 0 for d in facts["calendar"].get("start_day_limits",[])}
+        if any(count>caps.get(day,0) for day,count in counts.items()):
+            continue
         # Chronological dates are mandatory. Permutations within a date explore
         # shared windows and quality order; dates never escape their P3 domain.
         distinct={}
-        for ordering in permutations(range(len(shape))):
-            items=[shape[i] for i in ordering]
-            if [s["date"] for s in items] != sorted(s["date"] for s in items):
-                continue
+        groups=[list(rows) for _,rows in groupby(sorted(shape,key=lambda s:s["date"]),key=lambda s:s["date"])]
+        # product() would eagerly pool factorial iterators before observing the
+        # budget. Compose them lazily and generate each multiset order only once.
+        def combined(index=0,prefix=()):
+            if index==len(groups):
+                yield list(prefix)
+                return
+            for ordering in unique_orders(groups[index]):
+                if not spend(): return
+                yield from combined(index+1,(*prefix,*ordering))
+        for items in combined():
             key=tuple((s["template"]["version_id"],s["date"],s["low"],s["high"]) for s in items)
             if key in distinct:
                 continue
@@ -285,11 +331,16 @@ def solve(facts, config):
             window_choices=[]
             for s in items:
                 day=datetime.combine(availability.calendar_day(s["date"]),time(),LONDON)
-                window_choices.append([w for w in free if w[0]<day+timedelta(days=1) and w[1]>day])
+                choices=[w for w in free if w[0]<day+timedelta(days=1) and w[1]>day]
+                # Relevant soft-penalty boundaries are candidate movable starts.
+                # The primary earliest-placement witness remains in the search.
+                if s["template"]["role"] in QUALITY:
+                    for strength in facts["strength_intervals"]:
+                        later=wi.stamp(strength["end_utc"])+timedelta(days=1)
+                        choices.extend((later,b) for a,b in list(choices) if a<later<b and day<=later<day+timedelta(days=1))
+                window_choices.append(sorted(set(choices)))
             for windows in product(*window_choices):
-                if nodes >= config["search_budget"]:
-                    stopped=True; break
-                nodes+=1
+                if not spend(): break
                 for distances,intervals in distribute(items,windows,remaining,config,facts):
                     sessions=[]
                     for index,(item,distance,(a,b)) in enumerate(zip(items,distances,intervals)):
@@ -300,7 +351,7 @@ def solve(facts, config):
                             "distance_m":distance,"distances_m":changes,"blocks":t["blocks"],"accounting":wt.account(t["blocks"],changes),
                             "date":item["date"],"start_utc":a.isoformat(),"end_utc":b.isoformat(),
                             "upper_duration_s":int((b-a).total_seconds()),"original_date":item["original_date"],
-                            "original_m":item["preferred"],"history":history,"exposure":wc.exposure(distance,history),"tags":t["tags"]})
+                            "original_m":item["original_m"],"history":history,"exposure":wc.exposure(distance,history),"tags":t["tags"]})
                     key,components=score(sessions,facts,config,lost)
                     if best_key is None or key<best_key:
                         best,best_key=(sessions,components),key

@@ -551,6 +551,8 @@ def collect(db, week, event, at):
 
 
 def prepare(store, week, raw):
+    availability.week_bounds(week)
+    Prepare.model_validate(raw)
     with store.connect(create=True, write=True) as db:
         return prepare_in_db(db, week, raw)
 
