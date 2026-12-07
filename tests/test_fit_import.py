@@ -4,7 +4,7 @@ from io import BytesIO
 import sqlite3
 import threading
 import asyncio
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 from garmin_fit_sdk import convert_datetime_to_timestamp
 import pytest
@@ -28,8 +28,27 @@ def anyio_backend():
 def zipped(data, name="original/ACTIVITY.FIT"):
     with BytesIO() as stream:
         with ZipFile(stream, "w") as container:
-            container.writestr(name, data)
+            # Equivalent synthetic originals must keep the same archived hash.
+            container.writestr(ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0)), data)
         return stream.getvalue()
+
+
+def test_zipped_fixture_preserves_identity_across_zip_clock_boundary(monkeypatch):
+    data = make_fit()
+    variants = [("original/ACTIVITY.FIT", data), ("original/RENAMED.FIT", data),
+                ("original/ACTIVITY.FIT", make_fit(file_number=7))]
+    archives = []
+    for second in (0, 2):
+        clock = (2026, 12, 7, 0, 0, second, 0, 341, 0)
+        monkeypatch.setattr("zipfile.time.localtime", lambda _=None, now=clock: now)
+        archives.append([zipped(content, name) for name, content in variants])
+    assert archives[0] == archives[1]
+    assert len({digest(raw) for raw in archives[0]}) == len(variants)
+    for raw, (name, content) in zip(archives[0], variants):
+        with ZipFile(BytesIO(raw)) as container:
+            assert container.namelist() == [name]
+            assert container.read(name) == content
+            assert container.getinfo(name).date_time == (1980, 1, 1, 0, 0, 0)
 
 
 async def upload(client, *files):
