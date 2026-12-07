@@ -165,6 +165,7 @@ def version(db, week, identity):
 
 
 def context(db, week, event, at):
+    import taper
     snapshot = planner_snapshot.accepted(db, event.snapshot_id, at)
     goal = settings.read_record(db, "goal", version_id=event.goal_version, as_of=at)
     preferences = settings.read_record(db, "preferences", version_id=event.preferences_version, as_of=at)
@@ -175,7 +176,7 @@ def context(db, week, event, at):
         raise ValueError("A selected runner input revision is unavailable at this decision time.")
     limits = settings.calendar_limits(db, week, preferences_version=preferences["version_id"],
                                      availability_version=calendar["version_id"] if calendar else None, as_of=at)
-    return {"snapshot": snapshot, "accounting": planner_snapshot.week_accounting(snapshot, week),
+    return {"snapshot": snapshot, "accounting": taper.race_accounting(db, snapshot, week, at),
             "goal": goal, "preferences": preferences, "availability": calendar, "calendar_limits": limits}
 
 
@@ -217,7 +218,7 @@ def session_records(submitted, previous, facts, at):
 def occupancy(facts):
     rows = []
     for day in facts["calendar_limits"]["days"]:
-        actuals = [a for a in facts["accounting"]["actuals"] if a["local_date"] == day["date"]]
+        actuals = [a for a in facts["accounting"]["actuals"] + facts["accounting"].get("race_actuals", []) if a["local_date"] == day["date"]]
         cap = day["effective_max_sessions"]
         rows.append({**day, "completed_session_count": len(actuals), "remaining_session_slots": max(0, cap - len(actuals)) if cap is not None else None,
                      "actual_intervals": [{k: a[k] for k in ("activity_id", "canonical_version_id", "start_utc", "end_utc")} for a in actuals]})
@@ -238,6 +239,8 @@ def uncertainties(facts):
         add("AVAILABILITY_INCOMPLETE", (facts["availability"] or {}).get("version_id"), "Enter the actual weekly windows and daily permissions.")
     if snapshot["freshness"]["state"] == "STALE":
         add("STALE_SNAPSHOT", snapshot["header"]["id"], "A later saved snapshot exists. This revision retains the selected evidence.")
+    if account.get("race_accounting", {}).get("status") == "LINK_REVIEW_REQUIRED":
+        add("RACE_LINK_REVIEW_REQUIRED", account["race_accounting"]["policy_version"], "The explicit race link does not match this frozen source revision. Reconfirm the actual; no current alias or distance match is treated as historical proof.")
     add("NO_MEDICAL_CLEARANCE", snapshot["header"]["id"], "Recovery and feedback remain context with missingness; this plan does not certify safety or resolution of pain or illness.")
     ledger = {"schema_version": "uncertainty-ledger-v1", "items": issues,
               "fitness_missingness": snapshot["quality"], "snapshot_freshness": snapshot["freshness"]}
@@ -258,7 +261,7 @@ def reduce(week, prior, event, facts, event_id, at):
                 "approval_policy": CONFIG["approval_policy"], "result": "RECORDED"}
     if isinstance(event, Proposal):
         progression = facts.get("progression")
-        if active is None and cause != "BASELINE_INITIAL" and not progression:
+        if active is None and cause != "BASELINE_INITIAL" and not progression and not facts.get("taper"):
             raise ValueError("An initial target must be an explicitly approved BASELINE_INITIAL proposal.")
         if active is not None and cause == "BASELINE_INITIAL":
             raise ValueError("A baseline is already approved; use an explicit revision cause.")
@@ -270,6 +273,8 @@ def reduce(week, prior, event, facts, event_id, at):
                      "policy_parameters": event.policy_parameters, "foundation_config": CONFIG}
         if progression:
             candidate["progression"] = progression
+        if facts.get("taper"):
+            candidate["taper"] = facts["taper"]
         proposal = {**candidate, "candidate_id": digest(candidate), "status": "PENDING_APPROVAL", "event_id": event_id}
         decision.update(candidate_id=proposal["candidate_id"], approval_required=True, options=proposal["options"], result="PENDING_APPROVAL")
         if progression and progression["automatic_authorization"]:
@@ -378,6 +383,9 @@ def reduce(week, prior, event, facts, event_id, at):
     lineage = (facts.get("progression") if isinstance(event, Proposal) else None) or (prior or {}).get("progression_lineage")
     if lineage:
         record["progression_lineage"] = lineage
+    taper_lineage = (proposal or {}).get("taper") if isinstance(event, Approval) else (prior or {}).get("taper_lineage")
+    if taper_lineage:
+        record["taper_lineage"] = taper_lineage
     if isinstance(event, EditSessions) and facts.get("scheduling"):
         # P4 supplies this continuation only inside its validated transaction.
         # Public event JSON has no field that can grant scheduling authority.
@@ -408,7 +416,7 @@ def save(store, week, raw):
         return save_in_db(db, week, raw)
 
 
-def save_in_db(db, week, raw, *, at=None, progression=None, scheduling=None, recovery_approval=False):
+def save_in_db(db, week, raw, *, at=None, progression=None, scheduling=None, recovery_approval=False, taper=None, taper_approval=False):
     """Append one event inside the caller's write transaction, without committing it."""
     availability.week_bounds(week)
     event = EVENT.validate_python(raw)
@@ -428,6 +436,9 @@ def save_in_db(db, week, raw, *, at=None, progression=None, scheduling=None, rec
     if (isinstance(event, Approval) and (prior or {}).get("proposal")
             and prior["proposal"].get("policy_version")=="recovery-adaptation-v1" and not recovery_approval):
         raise ValueError("Approve this recovery reduction through its current recovery review, including its warnings and input check.")
+    if (isinstance(event, Approval) and (prior or {}).get("proposal")
+            and prior["proposal"].get("policy_version") == "taper-preparation-v1" and not taper_approval):
+        raise ValueError("Approve this taper target through its current taper review, including its reference and input check.")
     at = wi.utc(at or availability.now())
     if isinstance(event, ContextEvent):
         facts = context(db, week, event, at)
@@ -439,6 +450,10 @@ def save_in_db(db, week, raw, *, at=None, progression=None, scheduling=None, rec
             if not isinstance(event, EditSessions):
                 raise ValueError("Scheduling continuation requires exact session edits.")
             facts["scheduling"] = scheduling
+        if taper is not None:
+            if not isinstance(event, Proposal) or event.cause_code != "TAPER" or event.policy_parameters.get("taper_input_hash") != digest(taper):
+                raise ValueError("Taper continuation requires its matching internal frozen reference.")
+            facts["taper"] = taper
     else:
         if prior is None:
             raise Conflict("Create a snapshot-backed candidate before making this decision.")

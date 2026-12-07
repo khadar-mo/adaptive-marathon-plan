@@ -193,6 +193,8 @@ def warnings_for(facts, result, candidate_id):
 
 def disposition(facts,result,config,approved=False):
     blockers=[]
+    if facts["plan"]["accounting"].get("race_accounting",{}).get("status")=="LINK_REVIEW_REQUIRED":
+        blockers.append("RACE_LINK_REVIEW_REQUIRED")
     blockers.extend(facts.get("recovery_review", []))
     if result["status"]!="FEASIBLE": blockers.append("H1_H2_NOT_DEMONSTRATED")
     if not facts["plan"]["approvals"]: blockers.append("TARGET_APPROVAL_MISSING")
