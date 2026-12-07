@@ -2,6 +2,7 @@
 from copy import deepcopy
 from datetime import datetime,timedelta,timezone
 import json
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -207,6 +208,9 @@ async def test_unrelated_old_completion_cannot_remove_this_weeks_planned_session
     ('2026-12-14T12:00:00Z','0','REJECT'),
     (None,'3600','UNKNOWN'),
     ('2026-10-01T08:00:00Z',None,'UNKNOWN'),
+    ('2026-12-20T23:59:59.999999Z',None,'UNKNOWN'),
+    ('2026-12-21T00:00:00Z',None,'REJECT'),
+    ('2026-12-22T08:00:00Z',None,'REJECT'),
 ])
 def test_completion_uses_utc_overlap_with_explicit_missing_time(start,duration,expected):
     actual={'observed_at':start,'duration_s':duration}
@@ -236,12 +240,33 @@ async def test_date_only_old_completion_is_rejected_without_revising_plan(histor
     ('2026-12-21','Europe/London','3600','REJECT'),
     ('2026-12-21','America/New_York','3600','REJECT'),
     ('2026-10-01','Europe/London',None,'UNKNOWN'),
+    ('2026-12-21','Europe/London',None,'REJECT'),
+    ('2026-12-21','America/New_York',None,'REJECT'),
+    ('2026-12-21','Pacific/Kiritimati',None,'UNKNOWN'),
 ])
 def test_date_only_completion_uses_source_timezone_possible_interval(local_date,zone,duration,expected):
     actual={'local_date':local_date,'timezone':zone,'duration_s':duration,'observed_at':None}
     if expected=='REJECT':
         with pytest.raises(recovery.ReviewRequired):recovery.completion_timing(actual,'2026-12-14')
     else:assert recovery.completion_timing(actual,'2026-12-14')==expected
+
+
+@pytest.mark.parametrize('timestamped',[True,False])
+async def test_completion_starting_after_week_is_rejected_without_duration_or_writes(history,timestamped):
+    async with server() as client:
+        today=datetime.now(ZoneInfo('Europe/London')).date()
+        monday=today-timedelta(days=today.weekday())
+        instant=datetime.combine(monday,datetime.min.time(),ZoneInfo('Europe/London'))
+        entry={'kind':'strength','source':'recovery-test','source_id':'later-missing-duration-gym',
+            'local_date':monday.isoformat(),'timezone':'Europe/London','status':'completed'}
+        if timestamped:entry['observed_at']=instant.isoformat()
+        record=(await post(client,'/api/context/records',entry))['records'][0]
+        week=await setup(client,weeks_ahead=-1);body=await raw(client,week)
+        body['config']['planned_strength']=[gym(week,completed_record_id=record['record_id'])]
+        base='/api/recovery/weeks/'+week;before=(await client.get(base)).json()
+        response=await client.post(base+'/apply-feedback',json=body)
+        assert response.status_code==422 and 'starts after' in response.json()['detail']
+        assert (await client.get(base)).json()==before
 
 
 async def test_completion_genuinely_missing_time_retains_review(history):

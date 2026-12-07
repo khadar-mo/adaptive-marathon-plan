@@ -122,23 +122,25 @@ def overlap(a,b):
 
 def completion_timing(actual,week):
     """Reject definite non-overlap; a possible source-day overlap stays unknown."""
-    if actual.get("duration_s") is None:
-        return "UNKNOWN"
     _,_,lower,upper=availability.week_bounds(week)
     observed=actual.get("observed_at")
+    if observed:
+        start=wi.stamp(observed)
+    else:
+        if not actual.get("local_date") or not actual.get("timezone"):return "UNKNOWN"
+        local=datetime.combine(availability.calendar_day(actual["local_date"]),time(),ZoneInfo(actual["timezone"]))
+        start=local.astimezone(timezone.utc)
+    if start>=upper:
+        raise ReviewRequired("The completed strength session starts after the selected London week and cannot overlap it.")
+    if actual.get("duration_s") is None:
+        return "UNKNOWN"
     try:
         duration=timedelta(microseconds=solver.ceil_microseconds(actual["duration_s"]))
-        if observed:
-            start=latest_start=wi.stamp(observed)
-        else:
-            if not actual.get("local_date") or not actual.get("timezone"):return "UNKNOWN"
-            local=datetime.combine(availability.calendar_day(actual["local_date"]),time(),ZoneInfo(actual["timezone"]))
-            start=local.astimezone(timezone.utc)
-            latest_start=(local+timedelta(days=1)).astimezone(timezone.utc)
+        latest_start=start if observed else (local+timedelta(days=1)).astimezone(timezone.utc)
         latest_end=latest_start+duration
     except OverflowError:
         return "UNKNOWN"
-    if duration<=timedelta() or latest_end<=lower or start>=upper:
+    if duration<=timedelta() or latest_end<=lower:
         raise ReviewRequired("The completed strength interval or possible source-date interval must overlap the selected London week to complete its planned session.")
     return "OVERLAPS_WEEK" if observed else "UNKNOWN"
 

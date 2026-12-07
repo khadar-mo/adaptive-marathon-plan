@@ -53,8 +53,9 @@
    interval wholly outside the target London week is rejected; a UTC interval
    crossing into or out of the week remains eligible. A date-only record uses
    its source timezone's possible UTC start range and known duration to reject
-   definite non-overlap. Possible overlap or unknown duration stays explicitly
-   uncertain and blocks activation. Approximately one session per week
+   definite non-overlap. An earliest possible start at or after the week end is
+   rejected independently of duration. Possible overlap with an unknown end
+   stays explicitly uncertain and blocks activation. Approximately one session per week
    is labelled provisional reported context, never a fabricated actual or quota.
 
 6. **Joint placement and exact proximity.** P5 searches bounded concrete starts
@@ -116,13 +117,15 @@
 
 10. **Checks and remaining limits.** The correction head passed 26 P5 API,
     completion-boundary and actual Chromium checks. The real timer/restart check
-    passed separately. Three in-memory negative controls removed the pending
-    proposal, known-completion guard and source-date range guard; each corresponding
+    passed separately. In-memory negative controls removed the pending proposal,
+    known-completion guard, source-date range guard and missing-duration start
+    check; each corresponding
     public regression failed as expected, without changing the checkout.
     All 161 adjacent scheduling, P0, input-refresh, P3, readiness, context and
     production timer/restart regressions passed on `5398445`. The final date-only
-    completion correction passed all 19 affected completion tests, including
-    source-timezone range rejection and genuine uncertainty. `git diff --check`
+    completion correction passed all 27 affected completion tests, including
+    source-timezone range rejection, duration-independent later starts and genuine
+    uncertainty. `git diff --check`
     passed. Full GitHub CI and two
     independent exact-head reviews gate the coordinator's merge. Software
     correctness does not establish physiological safety, causal recovery
