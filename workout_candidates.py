@@ -18,28 +18,28 @@ import fitness
 import fm_snapshots
 import planner
 import readiness
-import workout_templates as templates
+import workout_templates as wt
 import workload
 import workload_inputs as wi
 import workload_processing
 
 VERSION = "workout-candidates-v1"
 LONDON = ZoneInfo(availability.ZONE)
-ROLES = templates.ROLES
+ROLES = wt.ROLES
 TERMS = ("fraction", "history", "time", "spike")
 SCHEMA = """CREATE TABLE IF NOT EXISTS workout_candidate_versions (
  id TEXT PRIMARY KEY, week TEXT NOT NULL, revision INTEGER NOT NULL,
  previous_id TEXT, request_id TEXT NOT NULL UNIQUE, request_hash TEXT NOT NULL,
  payload TEXT NOT NULL, inputs TEXT NOT NULL, UNIQUE(week, revision)
 )"""
-Positive = Annotated[templates.Quantity, Field(gt=0)]
+Positive = Annotated[wt.Quantity, Field(gt=0)]
 
 
 class Terms(Input):
-    fraction: templates.Quantity
-    history: templates.Quantity
-    time: templates.Quantity
-    spike: templates.Quantity
+    fraction: wt.Quantity
+    history: wt.Quantity
+    time: wt.Quantity
+    spike: wt.Quantity
 
 
 class Normalization(Input):
@@ -52,7 +52,7 @@ class Normalization(Input):
 class LongRun(Input):
     minimum_m: int = Field(ge=100, le=200000)
     maximum_m: int = Field(ge=100, le=200000)
-    fraction_reference: templates.Quantity = Decimal("0.30")
+    fraction_reference: wt.Quantity = Decimal("0.30")
     weights: Terms
     normalization: Normalization
     duration_reference_s: Positive
@@ -71,8 +71,8 @@ class LongRun(Input):
 
 
 class TemplateChoice(Input):
-    template_id: templates.Key
-    template_version_id: templates.Hash
+    template_id: wt.Key
+    template_version_id: wt.Hash
     dates: list[str] = Field(min_length=1, max_length=7)
 
     @field_validator("dates")
@@ -86,15 +86,15 @@ class TemplateChoice(Input):
 
 
 class ZoneMapping(Input):
-    method: templates.ShortText
-    calibration: templates.Text
-    band: templates.ShortText
+    method: wt.ShortText
+    calibration: wt.Text
+    band: wt.ShortText
     research_band: Literal["low", "mid", "high"]
 
 
 class IntensityModel(Input):
-    name: templates.ShortText
-    source_ref: templates.Text
+    name: wt.ShortText
+    source_ref: wt.Text
     evidence_known_at: str
     mappings: list[ZoneMapping] = Field(min_length=1, max_length=64)
 
@@ -114,7 +114,7 @@ class IntensityModel(Input):
 class Prepare(planner.Event):
     expected_candidates: planner.Hash | None
     phase: Literal["BUILD", "HOLD", "PLANNED_EASIER", "RECOVERY_REVIEW", "TAPER", "UNKNOWN"] = "UNKNOWN"
-    adaptation_objective: templates.Text | None = None
+    adaptation_objective: wt.Text | None = None
     long_run: LongRun | None = None
     templates: list[TemplateChoice] = Field(default_factory=list, max_length=16)
     choices: dict[Literal[*ROLES], planner.Hash] = Field(default_factory=dict)
@@ -251,7 +251,7 @@ def option(facts, template, day, distance, histories):
     distances = adjust(template["blocks"], distance)
     if distances is None:
         return None
-    account = templates.account(template["blocks"], distances)
+    account = wt.account(template["blocks"], distances)
     fit = slot_for(facts, day, account["duration_upper_s"])
     identity = {"template_version_id": template["version_id"], "date": day, "distances_m": distances}
     return {"option_id": digest(identity), **identity, "template_id": template["template_id"], "name": template["name"],
@@ -510,7 +510,7 @@ def collect(db, week, event, at):
     first, last, _, _ = availability.week_bounds(week)
     selected = []
     for choice in event.templates:
-        record = templates.read_version(db, choice.template_id, version_id=choice.template_version_id, as_of=at)
+        record = wt.read_version(db, choice.template_id, version_id=choice.template_version_id, as_of=at)
         if record is None:
             raise ValueError("A selected workout template revision is unavailable at this decision.")
         if any(not first <= availability.calendar_day(day) < last for day in choice.dates):

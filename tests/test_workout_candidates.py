@@ -450,3 +450,32 @@ async def test_oversized_long_run_exposes_share_and_duration_without_changing_ta
         html=(await client.get("/workout-candidates?week="+WEEK)).text
         assert "150.00%" in html and "9000.000" in html
         assert (await client.get(PLAN)).json()["current"]==plan
+
+
+async def test_automatic_input_refresh_invalidates_handoff_without_rewriting_candidates(history):
+    import planner
+    import workout_candidates
+    from test_planner_refresh import process
+    async with server() as client:
+        plan,choices,_,_=await seed(client)
+        first=(await post(client,BASE+"/proposals",submission(plan,choices)))["record"]
+        old_calendar=(await client.get("/api/availability/"+WEEK)).json()["current"]
+        changed=week_input(WEEK,request_id="changed-calendar",expected_revision=old_calendar["version_id"])
+        for offset in (0,2,6):
+            day=changed["days"][offset]["date"]
+            available(changed,offset,[window(day+"T08:00",day+"T10:00")])
+        await post(client,"/api/availability/"+WEEK,changed)
+        await process(client)
+        current=(await client.get(PLAN)).json()["current"]
+        assert current["version_id"]!=plan["version_id"]
+        assert current["active_approved_m"]==current["original_approved_m"]==80000
+        state=(await client.get(BASE)).json()
+        assert state["current"]==first and state["current_plan_matches"] is False
+        with client._transport.app.state.store.history() as db:
+            with pytest.raises(planner.Conflict):
+                workout_candidates.handoff_in_db(db,WEEK,first["version_id"],current["version_id"])
+        assert (await client.get(BASE+"/versions/"+first["version_id"]+"/replay")).json()["status"]=="IDENTICAL"
+        reviewed=(await post(client,BASE+"/proposals",submission(current,choices,request_id="review-updated-calendar",expected_candidates=first["version_id"])))["record"]
+        assert reviewed["plan_revision_id"]==current["version_id"]
+        assert reviewed["source_versions"]["availability"]==current["source_versions"]["availability"]
+        assert (await client.get(PLAN)).json()["current"]==current
