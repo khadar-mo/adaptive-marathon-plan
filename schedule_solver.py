@@ -21,6 +21,16 @@ LONDON = ZoneInfo(availability.ZONE)
 QUALITY = {"PRIMARY_QUALITY", "SECOND_QUALITY", "LONG_RUN"}
 
 
+def elapsed(start, end):
+    value=end-start
+    return Fraction(value.days*86400+value.seconds)+Fraction(value.microseconds,1000000)
+
+
+def ceil_microseconds(seconds):
+    value=wc.numeric(seconds)*1000000
+    return -(-value.numerator//value.denominator)
+
+
 def unique_orders(items):
     """Yield multiset orders directly: ten identical easy slots have one order."""
     values={}
@@ -233,13 +243,22 @@ def score(sessions, facts, config, lost):
     quality = [s for s in sessions if s["role"] in QUALITY]
     hard_adjacency = sum(abs((availability.calendar_day(a["date"])-availability.calendar_day(b["date"])).days)<=1
                          for i,a in enumerate(quality) for b in quality[i+1:])
-    sc_adjacency = sum(0 <= (wi.stamp(s["start_utc"])-wi.stamp(r["end_utc"])).total_seconds() < 86400
-                       for s in quality for r in facts["strength_intervals"])
+    strength_policy = config.get("strength_policy")
+    if strength_policy:
+        threshold = wc.numeric(strength_policy["threshold_s"])
+        sc_adjacency = sum(strength_policy["heavy_lower"].get(r["id"],"unknown")=="yes"
+            and 0 <= elapsed(wi.stamp(r["end_utc"]),wi.stamp(s["start_utc"])) < threshold
+            for s in quality for r in facts["strength_intervals"])
+    else:
+        # Recorded P4 v1 allocations keep their original scoring semantics.
+        sc_adjacency = sum(0 <= (wi.stamp(s["start_utc"])-wi.stamp(r["end_utc"])).total_seconds() < 86400
+                           for s in quality for r in facts["strength_intervals"])
     moved = sum(s["date"] != s["original_date"] for s in sessions)
     metres = sum(abs(s["distance_m"]-s["original_m"]) for s in sessions)
     weights = config.get("weights") or {k:"0" for k in ("concentration","spike","hard_adjacency","strength_adjacency","moved")}
     context = (wc.numeric(weights["concentration"])*concentration+wc.numeric(weights["spike"])*spike
-               +wc.numeric(weights["hard_adjacency"])*hard_adjacency+wc.numeric(weights["strength_adjacency"])*sc_adjacency)
+               +wc.numeric(weights["hard_adjacency"])*hard_adjacency
+               +wc.numeric((strength_policy["lambda_sc"] or "0") if strength_policy else weights["strength_adjacency"])*sc_adjacency)
     disruption = metres+wc.numeric(weights["moved"])*moved
     changes = quality_changes(sessions, facts)
     altered = len(changes)
@@ -385,7 +404,9 @@ def solve(facts, config):
                 # The primary earliest-placement witness remains in the search.
                 if s["template"]["role"] in QUALITY:
                     for strength in facts["strength_intervals"]:
-                        later=wi.stamp(strength["end_utc"])+timedelta(days=1)
+                        policy=config.get("strength_policy")
+                        if policy and policy["heavy_lower"].get(strength["id"],"unknown")!="yes": continue
+                        later=wi.stamp(strength["end_utc"])+timedelta(microseconds=ceil_microseconds(policy["threshold_s"])) if policy else wi.stamp(strength["end_utc"])+timedelta(days=1)
                         choices.extend((later,b) for a,b in list(choices) if a<later<b and day<=later<day+timedelta(days=1))
                 window_choices.append(sorted(set(choices)))
             for windows in product(*window_choices):

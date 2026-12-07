@@ -1,6 +1,7 @@
 """P4 transactional exact-distance scheduling, candidate consent and replay."""
 from copy import deepcopy
 from datetime import datetime, time, timedelta, timezone
+from decimal import Decimal
 import json
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -42,6 +43,17 @@ class Strength(calendar_fit.Occupied):
     kind: Literal["NON_RUNNING"] = "NON_RUNNING"
 
 
+class StrengthPolicy(Input):
+    version: Literal["heavy-strength-proximity-v1"] = "heavy-strength-proximity-v1"
+    threshold_s: wt.Quantity = Field(default=Decimal("86400"), le=604800)
+    lambda_sc: wt.Quantity | None = None
+    heavy_lower: dict[str, Literal["yes", "no", "unknown"]] = Field(default_factory=dict, max_length=128)
+
+    @field_serializer("threshold_s", "lambda_sc")
+    def exact(self, value):
+        return format(value, "f") if value is not None else None
+
+
 class Configuration(Input):
     weights: Weights | None = None
     minimum_session_spacing_s: wt.Quantity | None = Field(default=None,le=604800)
@@ -51,6 +63,7 @@ class Configuration(Input):
     search_budget: int = Field(default=2000, ge=0, le=20000)
     fixed_starts: dict[wt.Key, calendar_fit.Instant] = Field(default_factory=dict, max_length=16)
     strength_sessions: list[Strength] = Field(default_factory=list, max_length=32)
+    strength_policy: StrengthPolicy | None = None
 
     @field_serializer("minimum_session_spacing_s","quality_spacing_s","strength_spacing_s")
     def decimal_strings(self,value):
@@ -91,14 +104,14 @@ def authority(db, week, facts, at, ingress_active=False):
     return progression.input_authority(db,week,event,at,selected,ingress_active)
 
 
-def strength_occupancy(records, week, spacing_s):
+def strength_occupancy(records, week, spacing_s, proximity_s="86400"):
     """Scope known intervals by elapsed UTC, never by the source's local date.
 
     An unknown instant is an interval of possible starts, not an invented
     measurement time. Unknown ends cannot prove a past session irrelevant.
     """
     _,_,lower,upper=availability.week_bounds(week)
-    margin=timedelta(seconds=max(86400,calendar_fit.whole_seconds(spacing_s or "0")))
+    margin=timedelta(seconds=max(calendar_fit.whole_seconds(proximity_s),calendar_fit.whole_seconds(spacing_s or "0")))
     strength,unknown=[],[]
     for record in records:
         if record["kind"]!="strength" or record["status"]=="not_completed": continue
@@ -133,7 +146,8 @@ def collect(db, week, event, at, ingress_active=False):
         raise ValueError("Fixed starts must refer to a selected template ID.")
     snapshot=fm_snapshots.get_row(db,plan["snapshot_id"])
     records=fitness.unpack(snapshot["inputs"])["g5"]["context_records"]
-    strength,unknown=strength_occupancy(records,week,event.config.strength_spacing_s)
+    strength,unknown=strength_occupancy(records,week,event.config.strength_spacing_s,
+        event.config.strength_policy.threshold_s if event.config.strength_policy else "86400")
     strength.extend(s.model_dump() for s in event.config.strength_sessions)
     occupied=[{"id":"actual-"+str(r["activity_id"]),"kind":"RUNNING","start_utc":r["start_utc"],"end_utc":r["end_utc"]} for r in plan["occupied_intervals"]]
     query=calendar_fit.Check(week=week, availability_version_id=plan["source_versions"]["availability"] or "0"*64,
@@ -172,11 +186,14 @@ def warnings_for(facts, result, candidate_id):
         add("READINESS_REVIEW","Frozen readiness is "+state+". Missing evidence is not medical clearance.")
     if facts["unknown_strength"]:
         add("STRENGTH_TIME_UNKNOWN","Declared strength lacks a start instant or duration; temporal feasibility cannot be certified.",facts["unknown_strength"])
+    for reason in facts.get("recovery_review", []):
+        add(reason,"Recovery or strength placement requires review; this is not medical clearance.")
     return warnings
 
 
 def disposition(facts,result,config,approved=False):
     blockers=[]
+    blockers.extend(facts.get("recovery_review", []))
     if result["status"]!="FEASIBLE": blockers.append("H1_H2_NOT_DEMONSTRATED")
     if not facts["plan"]["approvals"]: blockers.append("TARGET_APPROVAL_MISSING")
     if not facts["current_inputs"]["eligible"]: blockers.append(facts["current_inputs"]["state"])
@@ -213,7 +230,7 @@ def internal_sessions(plan, result):
     return sessions
 
 
-def persist(db,week,submitted,facts,result,prior,at,decision=None):
+def persist(db,week,submitted,facts,result,prior,at,decision=None,*,cause_code="SCHEDULE_ONLY"):
     config=submitted["config"]
     status,blockers=disposition(facts,result,config,bool(decision))
     result={**result,"lifecycle_status":status,"activation_blockers":blockers}
@@ -223,14 +240,14 @@ def persist(db,week,submitted,facts,result,prior,at,decision=None):
     plan=facts["plan"]
     raw={"action":"EDIT_SESSIONS","request_id":"schedule-"+digest({"week":week,"request":submitted["request_id"]}),
         "expected_revision":plan["version_id"],"actor":submitted["actor"],"reason":submitted["reason"],
-        "cause_code":"SCHEDULE_ONLY","snapshot_id":plan["snapshot_id"],
+        "cause_code":cause_code,"snapshot_id":plan["snapshot_id"],
         "goal_version":plan["source_versions"]["goal"],"preferences_version":plan["source_versions"]["preferences"],
         "availability_version":plan["source_versions"]["availability"],"sessions":internal_sessions(plan,result)}
     saved=planner.save_in_db(db,week,raw,at=at,scheduling=continuation)["record"]
     record={"schema_version":VERSION,"week":week,"revision":prior["revision"]+1 if prior else 1,
         "previous_id":prior["version_id"] if prior else None,"created_at":at,"submitted":submitted,
         "input_hash":digest(facts),"source_plan_revision":plan["version_id"],"planner_revision_id":saved["version_id"],
-        "candidate_version_id":facts["candidate"]["version_id"],"cause_code":"SCHEDULE_ONLY",
+        "candidate_version_id":facts["candidate"]["version_id"],"cause_code":cause_code,
         "before":plan["sessions"],"result":result,"decision":decision,
         "source_versions":plan["source_versions"],"snapshot_id":plan["snapshot_id"]}
     record["version_id"]=digest(record)
