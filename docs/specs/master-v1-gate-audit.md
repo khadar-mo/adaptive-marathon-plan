@@ -42,7 +42,8 @@ features; it does not establish compliance with the new granular gates.
 | P0 — FitnessSnapshot adapter | SOFTWARE_IMPLEMENTED | Real G6 adapter, exact START-week accounting, immutable decisions and explicit target approval primitives | Independent final review/CI; no scheduler or baseline dose policy | G6, dated G1/G3 evidence, #38 and #46 |
 | P1 — Starting volume approval | SOFTWARE_IMPLEMENTED | Frozen four-calendar-week baseline, historical sustained windows, explicit manual/approval/rejection paths, immutable option ledger | Final independent review/CI; real runner approval and prospective coaching validation remain separate | Merged P0; usable history or explicit runner-entered target |
 | P2 — Weekly progression | SOFTWARE_IMPLEMENTED | Exact versioned policy, frozen readiness/completion, concrete capacity/spacing and explicit policy grants; immutable target decisions | Final independent review/CI; real policy/dose acceptance and prospective validation remain separate | Merged P0/P1, #52/#53; activation awaits P4 |
-| P3 — Workout candidates | NOT_STARTED | Source sport tags are displayed; no workout classification/selection | Long-run/quality/easy candidates with exact distance and evidence | P0–P2 |
+
+| P3 — Workout candidates | SOFTWARE_IMPLEMENTED | Frozen template choices, rational long-run ranking, dated L30, exact easy remainder and calibrated time accounting | Final independent review/CI; joint scheduling and real athlete/scientific validation remain separate | Merged P0/P1, templates and readiness; P2 is independent |
 | P4 — Flexible scheduling | NOT_STARTED | No availability or schedule model | Exact approved mileage preservation, feasible placement or explicit CONFLICT | Approved targets and P3 candidates |
 | P5 — Recovery/S&C | NOT_STARTED | No feedback or S&C workflow | Structural adaptation, explicit mileage-reduction approval and separate S&C | P4 and contextual inputs |
 | P6 — Taper/fueling/forecast | NOT_STARTED | No forecasting implementation | Approved taper policy, data-only fueling stub, labelled experimental golden path | Earlier planning gates and validated input contracts |
@@ -451,3 +452,19 @@ separate completed-run spacing counterexample was corrected and independently
 rerun successfully. The [ten-item P2 report](p2-acceptance.md) records API, exact
 browser editing, concurrency, replay and CI/review requirements. Actual runner
 acceptance of a policy or dose and personal coaching validity remain unverified.
+
+## Workout candidates — issue #22
+
+P3 reads the exact approved P0 revision and frozen G6 sources, then records
+provisional long-run, quality and easy alternatives without changing the target
+or activating a schedule. Explicit policy controls exact rational score terms,
+normalization and duration pressure. Each proposed date carries its own G3 L30
+census and uncertainty. Work/repetition/rest structure remains protected while
+permitted easy blocks absorb individual metres. Calibrated intensity counts time,
+not sessions, and unsupported zone translation remains unverified.
+
+The first runnable source-to-candidate path passed an independent normal-HTTP
+check against an existing synthetic FIT corpus, including score oracles,
+all-session exposure warnings, date moves and immutable replay. The
+[ten-item P3 acceptance report and scheduler contract](p3-acceptance.md) record
+API/UI checks and the remaining P4 placement/activation and scientific boundaries.
