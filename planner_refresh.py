@@ -268,6 +268,7 @@ def process_in_db(db, store, sources, snapshot_id, at):
         old_inputs = frozen_projection(db,before,week)
         after, changed, status = prior, False, 'NO_RELEVANT_INPUT'
         projection = old_inputs
+        scheduling = None
         compared_snapshot = prior['snapshot_id']
         if prior['status']=='COMPLETED':
             status='CLOSED_OUTCOME_PRESERVED'
@@ -291,6 +292,10 @@ def process_in_db(db, store, sources, snapshot_id, at):
                 status = 'MATERIAL_CHANGE' if changed else 'NO_OP'
                 if changed:
                     after = planner.save_in_db(db,week,raw,at=at)['record']
+                    import scheduling as scheduler
+                    scheduling = scheduler.refresh_in_db(db,week,after,[s['id'] for s in relevant],at,
+                                                         bool(store.active_provider_attempts))
+                    after = planner.current(db,week)
         value = {'version':VERSION,'week':week,'source_ids':[s['id'] for s in pending],
                  'sources':[{'id':s['id'],'source':s['source'],'source_key':s['source_key'],'known_at':s['known_at'],
                              'url':source_link(s),'event_url':'/api/planner/input-events/'+s['id'],
@@ -303,6 +308,9 @@ def process_in_db(db, store, sources, snapshot_id, at):
                  'handler_inputs':{'version':'planner-input-handler-v1','plan_revision':after['version_id'],
                                    'source_ids':[s['id'] for s in relevant],'policy_status':'NO_PRESCRIPTION_HANDLER',
                                    'handlers':['P4','P5','P6'] if changed else []}}
+        if scheduling is not None:
+            value['handler_inputs']['P4'] = scheduling
+            value['handler_inputs']['policy_status'] = scheduling['status']
         identity = wi.digest(value)
         db.execute('INSERT INTO planner_input_handlings VALUES (?,?,?,?,?,?,?)',
                    (identity,week,at,prior['version_id'],after['version_id'],status,wi.encoded(value)))
