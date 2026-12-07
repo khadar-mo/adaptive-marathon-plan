@@ -14,7 +14,13 @@
    intervals absorb individual metres without target-grid rounding. W2 preserves
    27,000 / 25,000 / 28,000 m; its quality-purpose session contains 6,000 m of
    protected work. Work repetitions/rest structure cannot grow to absorb the
-   remainder. Linked completed prescriptions are retained through P0's existing
+   remainder within that workout. Substituting another authored quality template
+   compares its ordered protected work, recovery, rests and sourced intensity
+   against P3 before considering context or disruption. If the original 6 km work
+   stimulus can absorb 3 km in permitted cooldown, it wins over a 12 km work
+   alternative. A necessary authored alternative is identified explicitly and
+   requires that candidate's specific quality-stimulus warning consent. Linked
+   completed prescriptions are retained through P0's existing
    immutable session contract. S&C contributes occupied time and zero metres.
 
 3. **Calendar and duration witness.** The solver reads one pinned calendar,
@@ -27,7 +33,11 @@
    cannot substitute a different day. Supported moving blocks, including jog
    recoveries, contribute metres and pace time; stationary rests contribute
    time only. The sum is rounded upward once per session. A 1.1-second session
-   requires two scheduling seconds. Date-only strength time remains unknown.
+   requires two scheduling seconds. Known strength relevance uses actual UTC
+   start/end plus the configured spacing/proximity window, including sessions
+   beginning earlier and crossing week bounds. Source-local dates cannot discard
+   a relevant Hawaii or Kiritimati interval. Date-only inputs retain their possible
+   UTC interval and uncertainty; no measurement instant is fabricated.
 
 4. **Search and objective.** `exact-schedule-enumeration-v1` enumerates configured
    long-run grid options, protected quality objectives, permitted easy copies,
@@ -35,8 +45,10 @@
    original-dose and ordered capacity distributions. Independent windows use
    the complete sum-of-minimums/sum-of-maximums interval test. Shared windows
    can couple distances: failure of the bounded search is not a physical proof.
-   Structural combinations, unique orders and window assignments spend the
-   recorded budget; identical copies are generated as multiset orders, avoiding
+   Structural core combinations, including cores rejected before easy-session
+   enumeration, unique orders and window assignments spend the recorded budget.
+   A zero budget skips option/allocation enumeration. Identical copies are
+   generated as multiset orders, avoiding
    factorial duplicate work. A feasible incumbent survives budget exhaustion.
    Soft ranking remains explicitly `NOT_PROVEN`. Relevant S&C proximity
    boundaries are considered as movable starts. Ranking is lexicographic:
@@ -98,6 +110,11 @@
    moved from Monday to Thursday, 27 km quality retained only 6 km hard work,
    and the 28 km long run remained Sunday. Total 80 km and microsecond window
    boundaries were preserved. Only aggregate results are recorded here.
+   Independent final review additionally checked 3,564 disjoint-window integer
+   and ceiling-duration cases. Its core-product probe now reports zero generated
+   products at budget zero. Public regressions cover invalid approval paths before
+   any database is created, changed quality dose versus permitted easy extension,
+   and the UTC strength-spacing correction across source timezones.
 
 9. **Real UI and ingress proof.** `/scheduling` reuses the availability editor
    and displays before/after allocation, exact totals, conflicts, source revisions,
@@ -118,7 +135,13 @@
     control rounded the remaining metres down to 100 m in memory: the public
     80,001 m regression failed with the accounting mismatch, while the actual
     implementation passed. `git diff --check` passed. The complete suite runs
-    in GitHub CI. Independent final review and CI are required on the ready
+    in GitHub CI. The pre-correction head `df713089` passed all 920 CI tests.
+    The four final-review corrections passed 12 focused regressions, plus the
+    unchanged 3,564-case interval oracle. All 21 affected scheduling API, Chromium
+    and background/retry checks passed on `3d7cd30`. Independent existing-input
+    W2/W3 and exact approval/retry probes also passed on that correction head.
+    Independent final review
+    and CI are required on the ready
     PR's final head; the coordinator owns merge. Local and deterministic evidence
     establishes software behavior, not actual athlete consent, physiological
     safety, a globally optimal allocation, predictive validity or coaching benefit.

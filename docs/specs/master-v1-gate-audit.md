@@ -493,3 +493,12 @@ five-to-three-day calendar edit retained all 80,000 metres through the real time
 The [ten-item P4 acceptance record](p4-acceptance.md) details API, Chromium,
 background ingress, retry and final CI/review gates. This is software evidence;
 actual athlete approval and physiological/coaching validity remain unverified.
+
+Final P4 review corrections retain the selected quality stimulus ahead of
+disruption and require exact consent for a changed authored alternative; charge
+rejected structural cores to the search budget; reject malformed approval weeks
+before opening storage; and scope known strength by actual UTC intervals across
+source timezones/week boundaries. Twelve focused regressions and the independent
+3,564-case interval oracle passed. All 21 affected API/Chromium/background/retry
+checks passed. Existing-input W2/W3, background/replay and exact approval/retry
+checks also passed on corrected `3d7cd30`; final-head CI/review remain merge gates.
