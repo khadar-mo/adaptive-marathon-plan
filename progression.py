@@ -15,12 +15,14 @@ import calendar_fit
 import fitness
 import fm_snapshots
 import planner
+import planner_refresh
 import planner_snapshot
 import readiness
+import validation_refresh
 import workout_templates as templates
 import workload_inputs as wi
 
-VERSION = "weekly-progression-v1"
+VERSION = "weekly-progression-v2"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS progression_policies (
  id TEXT PRIMARY KEY, policy_key TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -223,8 +225,43 @@ def rational(value):
     return {"numerator": str(value.numerator), "denominator": str(value.denominator)} if value is not None else None
 
 
-def collect(db, week, event, at):
+def input_authority(db, week, event, at, selected, ingress_active):
+    """A saved review cannot grant authority over materially newer known inputs."""
+    through = validation_refresh.watermark(db)
+    published = db.execute("SELECT * FROM fm_refreshes ORDER BY through_sequence DESC LIMIT 1").fetchone()
+    active = ingress_active or db.execute("SELECT 1 FROM imports WHERE state='running'").fetchone() is not None
+    proof = {"version": "progression-current-inputs-v1", "eligible": False,
+             "selected_snapshot_id": event.snapshot_id, "known_through_sequence": through,
+             "published_through_sequence": published["through_sequence"] if published else None,
+             "current_snapshot_id": published["snapshot_id"] if published else None,
+             "state": "INGRESS_IN_PROGRESS" if active else "INPUT_PUBLICATION_PENDING",
+             "changed_components": [], "current_readiness": None}
+    if active or not published or published["through_sequence"] != through:
+        return proof
+    current_event = event.model_copy(update={"snapshot_id": published["snapshot_id"], "goal_version": None,
+                                            "preferences_version": None, "availability_version": None})
+    current_facts = planner.context(db, week, current_event, at)
+    before = planner_refresh.frozen_projection(db, selected, week)
+    after = planner_refresh.frozen_projection(db, current_facts, week)
+    changed = [key for key in before if before[key] != after[key]]
+    proof.update(eligible=not changed, state="SUPERSEDED_INPUTS" if changed else "CURRENT",
+                 selected_input_hash=digest(before), current_input_hash=digest(after), changed_components=changed,
+                 current_source_versions={"goal": current_facts["goal"]["version_id"],
+                    "preferences": current_facts["preferences"]["version_id"],
+                    "availability": (current_facts["availability"] or {}).get("version_id")})
+    if changed:
+        proof["current_readiness"] = readiness.evaluate_in_db(db, readiness.Request(snapshot_id=published["snapshot_id"],
+            policy_version=event.readiness_policy_version, scope=readiness.Scope(week=week)))
+    return proof
+
+
+def collect(db, week, event, at, *, ingress_active=False):
     facts = planner.context(db, week, event, at)
+    destination = planner.current(db, week)
+    destination_approval = {"week": week, "version_id": destination["version_id"],
+                            "active_approved_m": destination["active_approved_m"],
+                            "original_approved_m": destination["original_approved_m"],
+                            "latest_approval": destination["approvals"][-1] if destination["approvals"] else None} if destination else None
     policy = policy_in_db(db, identity=event.policy_version)
     if policy is None:
         raise KeyError("Progression policy version not found.")
@@ -270,9 +307,11 @@ def collect(db, week, event, at):
     if latest_policy["version_id"] == policy["version_id"]:
         rows = db.execute("SELECT payload FROM progression_grants WHERE policy_id=? ORDER BY rowid DESC", (policy["version_id"],))
         grant = next((g for row in rows if (g := json.loads(row[0]))["root_approval_id"] == root_approval(source)), None)
-    return {"planner": facts, "source": source, "completion": completion, "recent": recent,
+    return {"planner": facts, "source": source, "destination_approval": destination_approval,
+            "completion": completion, "recent": recent,
             "policy": policy, "policy_is_current": latest_policy["version_id"] == policy["version_id"],
-            "grant": grant, "readiness": interpreted, "capacity": capacity, "discrepancies": discrepancies}
+            "grant": grant, "readiness": interpreted, "capacity": capacity, "discrepancies": discrepancies,
+            "input_authority": input_authority(db, week, event, at, facts, ingress_active)}
 
 
 def calculate(facts, submitted, week):
@@ -280,6 +319,11 @@ def calculate(facts, submitted, week):
     cfg = facts["policy"]["config"]
     source, completion = facts["source"], facts["completion"]
     base = source["active_approved_m"] if source else None
+    # Old v1 inputs intentionally lack this field. Replay reproduces their
+    # recorded result; every new decision freezes the actual destination head.
+    destination = facts.get("destination_approval")
+    current_target = destination["active_approved_m"] if destination else None
+    retained = current_target if current_target is not None else base
     reasons = []
     future = wi.stamp(facts["planner"]["snapshot"]["header"]["event_cutoff"]) <= availability.week_bounds(week)[2]
     coverage = len([w for w in facts["recent"] if w["closed_week_complete"]]) >= 3
@@ -313,14 +357,21 @@ def calculate(facts, submitted, week):
              "coverage": coverage, "completion": adherence, "readiness": ordinary,
              "distance_evidence": not facts["discrepancies"], "capacity": fit, "spacing": spacing,
              "policy_dates": in_scope, "build_phase": requested == "BUILD", "source_approved": base is not None}
+    authority = facts.get("input_authority")
+    if authority:
+        gates["current_inputs"] = authority["eligible"]
+        if not authority["eligible"]:
+            reasons.append(authority["state"])
     reasons += [name.upper() + "_UNSUPPORTED" for name, passed in gates.items() if not passed]
-    target, mode = base, "HOLD"
+    current_readiness = (authority or {}).get("current_readiness") or {}
+    target, mode = retained, "HOLD"
     if not source or not coverage:
         mode = "INSUFFICIENT"
     elif requested == "TAPER":
         mode = "TAPER"
         reasons.append("TAPER_REQUIRES_SEPARATE_POLICY")
-    elif requested == "RECOVERY_REVIEW" or facts["readiness"]["state"] in ("PERSISTENT_CONCERN", "PAIN_OR_ILLNESS_REVIEW"):
+    elif requested == "RECOVERY_REVIEW" or any(state in ("PERSISTENT_CONCERN", "PAIN_OR_ILLNESS_REVIEW")
+            for state in (facts["readiness"]["state"], current_readiness.get("state"))):
         mode = "RECOVERY_REVIEW"
     elif requested == "PLANNED_EASIER":
         if cfg["easier_fraction"] is None:
@@ -336,16 +387,19 @@ def calculate(facts, submitted, week):
         reasons.append("BLOCK_CEILING_BELOW_APPROVED_TARGET_REQUIRES_REVIEW")
     if event.review_reason:
         reasons.append("RUNNER_REQUESTED_REVIEW")
+    replacement = current_target is not None and target != current_target
+    if replacement:
+        reasons.append("EXISTING_APPROVED_TARGET_REQUIRES_EXPLICIT_REPLACEMENT")
     options = []
-    if target is not None and future:
+    if target is not None and future and source:
         options.append({"option_id": "calculated", "label": mode.replace("_", " ").title() + " proposal", "target_m": target})
-        if target != base:
-            options.append({"option_id": "hold", "label": "Keep the previous prescribed distance", "target_m": base})
+        if target != retained:
+            options.append({"option_id": "hold", "label": "Keep the currently approved distance" if current_target is not None else "Keep the previous prescribed distance", "target_m": retained})
         if event.manual_target_m is not None:
             options.append({"option_id": "manual", "label": "Runner-entered alternative", "target_m": event.manual_target_m})
     auto = bool(mode == "BUILD" and all(gates.values()) and cfg["auto_build"] and facts["grant"]
-                and facts["policy_is_current"] and not event.review_reason and event.manual_target_m is None)
-    return {"mode": mode, "status": "SUPPORTED" if mode == "BUILD" else "REVIEW", "candidate_m": target,
+                and facts["policy_is_current"] and not event.review_reason and event.manual_target_m is None and not replacement)
+    result = {"mode": mode, "status": "SUPPORTED" if mode == "BUILD" and not replacement else "REVIEW", "candidate_m": target,
             "source_approved_m": base, "source_week": source["week"] if source else None,
             "source_revision": source["version_id"] if source else None, "future_week": future,
             "gates": gates, "reasons": sorted(set(reasons)), "recent_weeks": facts["recent"],
@@ -360,6 +414,11 @@ def calculate(facts, submitted, week):
             "automatic_authorization": facts["grant"] if auto else None,
             "approval_required": not auto, "activation_status": "BLOCKED",
             "limitations": "Provisional policy, not a safety guarantee. Unknown readiness holds. Target approval does not validate or activate a schedule. Later-knowledge reconstruction is not a prospective historical recommendation."}
+    if "destination_approval" in facts:
+        result.update(destination_approval=destination, replacement_requires_approval=replacement)
+    if authority:
+        result["input_authority"] = authority
+    return result
 
 
 def prepare(store, week, raw):
@@ -376,7 +435,7 @@ def prepare(store, week, raw):
         if event.expected_progression != (prior["version_id"] if prior else None):
             raise planner.Conflict("The progression review changed. Reload its current revision.")
         at = availability.now()
-        facts = collect(db, week, event, at)
+        facts = collect(db, week, event, at, ingress_active=bool(store.active_provider_attempts))
         result = calculate(facts, submitted, week)
         common = {k: v for k, v in submitted.items() if k in planner.ContextEvent.model_fields}
         common["request_id"] = "progression-" + request_hash
@@ -425,7 +484,7 @@ def replay(store, week, identity):
         if row is None:
             raise KeyError("Progression version not found.")
         record, facts = json.loads(row[0]), json.loads(row[1])
-        if record["schema_version"] != VERSION:
+        if record["schema_version"] not in ("weekly-progression-v1", VERSION):
             return {"version_id": identity, "status": "REQUIRES_RECORDED_CODE"}
         same = digest(facts) == record["input_hash"] and calculate(facts, record["submitted"], week) == record["result"] and digest({k:v for k,v in record.items() if k != "version_id"}) == identity
         return {"version_id": identity, "status": "IDENTICAL" if same else "MISMATCH"}

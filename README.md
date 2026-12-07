@@ -471,7 +471,11 @@ current saved goal, preferences and availability**.
 A separate **Approve policy** action can grant routine BUILD targets for that
 exact policy and approved target lineage. Only fully demonstrated gates use the
 grant; the ledger names `APPLY_APPROVED_POLICY` and its real approval source.
-Changing the policy requires a new grant. Initial baseline, manual alternatives,
+Changing the policy requires a new grant. An existing approved target cannot be
+overwritten automatically by a different value; HOLD retains the current target.
+New relevant inputs must finish processing and match the review’s selected
+evidence before a routine policy can apply. Harmless recaptures do not block it.
+Initial baseline, manual alternatives,
 recovery cuts, review requests and easier weeks require explicit target approval.
 No target decision activates a schedule; P4 must validate its allocation first.
 

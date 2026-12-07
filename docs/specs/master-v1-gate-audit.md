@@ -445,7 +445,11 @@ grant; they never fabricate athlete approval. Baseline, deliberate easier or
 recovery cuts, alternatives and warning/review decisions remain explicit.
 Original/current targets, deduplicated actuals, remaining and overage stay
 distinct. #56 input refresh preserves approved targets and supersedes stale
-pending candidates. P0/P1 replay remains compatible and P4 activation stays blocked.
+pending candidates. A differing destination-week target always needs explicit
+replacement approval; HOLD retains the current target. Known superseding inputs
+or pending G6 publication block routine application, while an identical recapture
+does not. The v2 controller retains genuine v1/P0/P1 replay, and P4 activation
+stays blocked.
 
 Independent normal-HTTP checks matched W1 and the explicit policy lineage. A
 separate completed-run spacing counterexample was corrected and independently

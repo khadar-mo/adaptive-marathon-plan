@@ -39,7 +39,7 @@ async def post(client, url, value):
     return response.json()
 
 
-async def seed(client, *, complete=True, readiness="ordinary", prior_target=50000, prior_completed=49000, policy_changes=None):
+async def seed(client, *, complete=True, readiness="ordinary", prior_target=50000, prior_completed=49000, policy_changes=None, reported_at='2026-11-25T12:00:00Z'):
     weeks = RECENT[:-1] + [(PRIOR,prior_completed)]
     files=[]
     for i,(week,distance) in enumerate(weeks):
@@ -52,7 +52,7 @@ async def seed(client, *, complete=True, readiness="ordinary", prior_target=5000
     await scale(client)
     await readiness_policy(client)
     if readiness != "missing":
-        report={'kind':'preweek','source':'self-report','source_id':'ready','week':WEEK,'reported_at':'2026-11-25T12:00:00Z',
+        report={'kind':'preweek','source':'self-report','source_id':'ready','week':WEEK,'reported_at':reported_at,
                 'ratings':{'fatigue':{'value':'1' if readiness=='ordinary' else '8','scale_version':'fixture-fatigue-v1'}}}
         if readiness=='pain':report['attention']=['distinct_pain']
         await post(client,'/api/context/records',report)
@@ -68,6 +68,8 @@ async def seed(client, *, complete=True, readiness="ordinary", prior_target=5000
         'candidate_id':prior['candidate_id'],'option_id':'manual','confirm':True,'actor':'Synthetic runner','reason':'Explicit initial baseline'}))['record']
     config={'effective_from_week':WEEK,'minimum_session_spacing_s':'72000','auto_build':True,**(policy_changes or {})}
     policy=(await post(client,POLICY,{'request_id':'policy','expected_revision':None,'name':'Synthetic build policy','actor':'Synthetic runner','reason':'Test explicit policy','config':config}))['record']
+    await post(client,'/api/planner/input-refresh',None)
+    source=(await client.get('/api/planner/weeks/'+PRIOR)).json()['current']
     sessions=[{'session_id':'easy-'+str(i),'template_id':'easy','template_version_id':temp['version_id']} for i in range(7)]
     return {'snapshot':snap,'source':source,'policy':policy,'sessions':sessions,'calendar':calendar,'template':temp,'baseline':prior}
 
@@ -123,6 +125,46 @@ async def test_public_planner_cannot_forge_progression_or_policy_application(his
         ):
             assert (await client.post(PLAN+'/events',json=body)).status_code==422
         assert (await client.get(PLAN)).json()['current'] is None
+
+
+@pytest.mark.parametrize('chosen_m',[80000,40000])
+@pytest.mark.parametrize('phase',['BUILD','HOLD','UNKNOWN_READINESS'])
+async def test_note_only_review_preserves_deliberate_destination_target(history,chosen_m,phase):
+    from test_planner import proposal as manual_proposal
+    async with server() as client:
+        facts=await seed(client)
+        await grant(client,facts)
+        initial=(await post(client,BASE+'/proposals',proposal(facts)))['record']
+        current=(await client.get(PLAN)).json()['current']
+        change=manual_proposal(facts['snapshot'],request_id='explicit-new-target',expected_revision=current['version_id'],
+            cause_code='USER_EDIT',options=[{'option_id':'manual','label':'Runner chosen replacement','target_m':chosen_m}])
+        pending=(await post(client,PLAN+'/events',change))['record']
+        chosen=(await post(client,PLAN+'/events',{'action':'APPROVE_TARGET','request_id':'approve-replacement','expected_revision':pending['version_id'],
+            'candidate_id':pending['proposal']['candidate_id'],'option_id':'manual','confirm':True,'actor':'Synthetic runner','reason':'Deliberate replacement'}))['record']
+        body=proposal(facts,request_id='note-only-new-review',expected_revision=chosen['version_id'],expected_progression=initial['version_id'],
+            note='Additional review note',phase='BUILD' if phase=='UNKNOWN_READINESS' else phase,
+            readiness_policy_version='readiness-unconfigured-v1' if phase=='UNKNOWN_READINESS' else 'fixture-readiness-v1')
+        review=(await post(client,BASE+'/proposals',body))['record']
+        current=(await client.get(PLAN)).json()['current']
+        assert current['active_approved_m']==chosen_m
+        assert current['original_approved_m']==52500 and current['approvals']==chosen['approvals']
+        assert current['proposal']['status']=='PENDING_APPROVAL'
+        assert review['result']['automatic_authorization'] is None
+        assert review['result']['destination_approval']['version_id']==chosen['version_id']
+        assert review['result']['destination_approval']['latest_approval']==chosen['approvals'][-1]
+        if phase=='BUILD':
+            assert review['result']['candidate_m']==52500
+            assert next(o for o in review['result']['options'] if o['option_id']=='hold')['target_m']==chosen_m
+        else:
+            assert review['result']['candidate_m']==chosen_m
+        assert (await post(client,BASE+'/proposals',body))['record']==review
+        assert (await client.get(PLAN+'/versions/'+chosen['version_id'])).json()==chosen
+        assert (await client.get(PLAN+'/versions/'+chosen['version_id']+'/replay')).json()['status']=='IDENTICAL'
+        assert (await client.get(BASE+'/versions/'+initial['version_id']+'/replay')).json()['status']=='IDENTICAL'
+        if phase=='BUILD':
+            approved=(await post(client,PLAN+'/events',{'action':'APPROVE_TARGET','request_id':'choose-new-progression','expected_revision':current['version_id'],
+                'candidate_id':review['candidate_id'],'option_id':'calculated','confirm':True,'actor':'Synthetic runner','reason':'Explicitly supersede my chosen target'}))['record']
+            assert approved['active_approved_m']==52500 and approved['approvals'][-1]['action']=='APPROVE_TARGET'
 
 
 @pytest.mark.parametrize(('settings','changes','mode','reason'),[
@@ -408,3 +450,77 @@ async def test_two_real_processes_retry_race_and_stale_source_grant(tmp_path):
         async with httpx.AsyncClient(base_url=f'http://127.0.0.1:{port}') as client:
             assert len((await client.get(BASE)).json()['versions'])==2
             assert (await client.get(PLAN)).json()['current']['active_approved_m']==52500
+
+
+@pytest.mark.parametrize('recapture',[False,True])
+async def test_real_current_pain_supersedes_old_review_but_identical_recapture_does_not(tmp_path,monkeypatch,recapture):
+    import sys
+    from zoneinfo import ZoneInfo
+    import test_baseline
+    now=datetime.now(timezone.utc)
+    today=now.astimezone(ZoneInfo('Europe/London')).date()
+    next_week=today-timedelta(days=today.weekday())+timedelta(weeks=1)
+    shift=next_week-date.fromisoformat(WEEK)
+    module=sys.modules[__name__]
+    original_recent=list(RECENT)
+    shifted_prior=(date.fromisoformat(PRIOR)+shift).isoformat()
+    for key,value in {'WEEK':next_week.isoformat(),'PRIOR':shifted_prior,'T':now.isoformat(),
+                      'RECENT':[((date.fromisoformat(day)+shift).isoformat(),metres) for day,metres in original_recent],
+                      'BASE':'/api/progression/weeks/'+next_week.isoformat(),'PLAN':'/api/planner/weeks/'+next_week.isoformat()}.items():
+        monkeypatch.setattr(module,key,value)
+    monkeypatch.setattr(test_baseline,'T',now.isoformat())
+    with serve_database(tmp_path/'current-pain.sqlite3') as port:
+        async with httpx.AsyncClient(base_url=f'http://127.0.0.1:{port}',timeout=30) as client:
+            facts=await seed(client,reported_at=(now-timedelta(seconds=10)).isoformat())
+            await client.post('/api/planner/input-refresh')
+            facts['source']=(await client.get('/api/planner/weeks/'+PRIOR)).json()['current']
+            facts['snapshot']=await post(client,'/api/snapshots',{})
+            initial=(await post(client,BASE+'/proposals',proposal(facts)))['record']
+            assert initial['result']['mode']=='BUILD'
+            await grant(client,facts)
+            pending=initial
+            if recapture:
+                # Recapture alone carries no changed source evidence or approval restriction.
+                await post(client,'/api/snapshots',{})
+                current=(await client.get(PLAN)).json()['current']
+                identical=(await post(client,BASE+'/proposals',proposal(facts,request_id='same-evidence-recapture',
+                    expected_revision=current['version_id'],expected_progression=initial['version_id'])))['record']
+                assert identical['result']['automatic_authorization'] is not None
+                current=(await client.get(PLAN)).json()['current']
+                raw=proposal(facts,request_id='pending-before-pain',expected_revision=current['version_id'],expected_progression=identical['version_id'],review_reason='Review before decision')
+                pending=(await post(client,BASE+'/proposals',raw))['record']
+            original=next(row for row in (await client.get('/api/context')).json()['records'] if row['source_id']=='ready')
+            await post(client,'/api/context/records',{'kind':'preweek','source':'self-report','source_id':'ready','week':WEEK,
+                'reported_at':datetime.now(timezone.utc).isoformat(),'attention':['distinct_pain'],'supersedes':original['version_id'],
+                'correction_reason':'New runner report of pain'})
+            await client.post('/api/planner/input-refresh')
+            current=(await client.get(PLAN)).json()['current']
+            assert current['proposal']['status']=='SUPERSEDED'
+            latest=(await client.get('/api/snapshots/'+current['snapshot_id']+'/readiness',params={'week':WEEK,'policy_version':'fixture-readiness-v1'})).json()
+            assert latest['state']=='PAIN_OR_ILLNESS_REVIEW'
+            facts['source']=(await client.get('/api/planner/weeks/'+PRIOR)).json()['current']
+            review=(await post(client,BASE+'/proposals',proposal(facts,request_id='old-default-snapshot-note',
+                expected_revision=current['version_id'],expected_progression=pending['version_id'],note='Add a note to saved review')))['record']
+            revised=(await client.get(PLAN)).json()['current']
+            assert review['result']['automatic_authorization'] is None
+            assert revised['approvals']==current['approvals']
+            assert review['result']['mode'] in ('HOLD','RECOVERY_REVIEW')
+            assert review['result']['input_authority']['state']=='SUPERSEDED_INPUTS'
+            assert review['result']['input_authority']['current_readiness']['state']=='PAIN_OR_ILLNESS_REVIEW'
+            assert revised['active_approved_m']==(52500 if recapture else None)
+            page=await client.get('/progression',params={'week':WEEK})
+            assert 'Latest published readiness:' in page.text and 'PAIN_OR_ILLNESS_REVIEW' in page.text
+            assert (await client.get(BASE+'/versions/'+initial['version_id']+'/replay')).json()['status']=='IDENTICAL'
+
+
+async def test_unpublished_committed_inputs_cannot_authorize_routine_target(history):
+    async with server() as client:
+        facts=await seed(client)
+        await grant(client,facts)
+        await post(client,'/api/context/records',{'kind':'preweek','source':'additional-self-report','source_id':'new-concern','week':WEEK,
+            'reported_at':'2026-11-25T14:00:00Z','attention':['distinct_pain']})
+        record=(await post(client,BASE+'/proposals',proposal(facts)))['record']
+        assert record['result']['input_authority']['state']=='INPUT_PUBLICATION_PENDING'
+        assert not record['result']['gates']['current_inputs']
+        assert record['result']['mode']=='HOLD' and record['result']['automatic_authorization'] is None
+        assert (await client.get(PLAN)).json()['current']['active_approved_m'] is None

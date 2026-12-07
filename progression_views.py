@@ -76,6 +76,20 @@ def page(week, state, record, snapshots, policies, ready_policies, library, key,
                             ('Policy and actual approval grant',{'policy':record['policy'],'grant':r['automatic_authorization']}),
                             ('Distance discrepancies',r['discrepancies']),('Saved inputs and decision source',record['submitted'])):
             body += detail(title,value)
+        if r.get('replacement_requires_approval'):
+            body += '<p>A different target is already approved for this week. Keep it or explicitly approve the proposed replacement; the routine policy cannot overwrite it.</p>'
+        if r.get('destination_approval'):
+            body += detail('Existing target decision for this week',r['destination_approval'])
+        if r.get('input_authority'):
+            authority=r['input_authority']
+            if not authority['eligible']:
+                if authority['state'] in ('INPUT_PUBLICATION_PENDING','INGRESS_IN_PROGRESS'):
+                    body+='<p>New inputs are still being processed. Wait for the input check to finish before preparing a routine target.</p>'
+                else:
+                    body+='<p>New inputs need review before this saved evidence can authorize a routine target. Select the latest saved FitnessSnapshot and current runner inputs for a new review.</p>'
+                if authority.get('current_readiness'):
+                    body+=f'<p>Latest published readiness: <a href="/readiness?snapshot_id={authority["current_snapshot_id"]}&week={week}&policy_version={e(record["submitted"]["readiness_policy_version"])}">{e(authority["current_readiness"]["state"])}</a>.</p>'
+            body+=detail('Comparison with currently known inputs',authority)
         body += '</section>'
     if historical:
         body += f'<p>This historical review is read only. <a href="/progression?week={week}">Open the current review</a>.</p>'
@@ -149,7 +163,7 @@ def page(week, state, record, snapshots, policies, ready_policies, library, key,
     body+='<h2>Review history</h2><ul>'+''.join(f'<li><a href="/progression?week={week}&version={v["id"]}">Review {v["revision"]}</a> · <a href="/api/progression/weeks/{week}/versions/{v["id"]}/replay">Replay</a></li>' for v in state['versions'])+'</ul>'
     data=json.dumps({r['version_id']:r for r in library}).replace('<','\\u003c')
     body+=f'<script id="capacity-library" type="application/json">{data}</script><script>const progressionWeek={json.dumps(week)}, progressionKey={json.dumps(key)};</script>'
-    return views.page('Weekly progression','<style>textarea{display:block;font:inherit;width:100%;box-sizing:border-box}fieldset{min-width:0}.progression-form label:has(textarea),.progression-form p,.progression-form fieldset fieldset{flex-basis:100%}.capacity-session{margin:1rem 0}.block-distances{display:flex;flex-wrap:wrap;gap:1rem}.table-wrap{overflow:auto}</style>'+body+SCRIPT)
+    return views.page('Weekly progression','<style>textarea{display:block;font:inherit;width:100%;box-sizing:border-box}fieldset{min-width:0}.progression-form label:has(textarea),.progression-form p,.progression-form fieldset fieldset{flex-basis:100%}#capacity-sessions{min-width:0;width:100%}.capacity-session{margin:1rem 0;width:100%;box-sizing:border-box}.capacity-session>label{width:100%}.block-distances{display:flex;flex-wrap:wrap;gap:1rem;min-width:0;width:100%}.table-wrap{overflow:auto}</style>'+body+SCRIPT)
 
 
 SCRIPT = r"""<script>

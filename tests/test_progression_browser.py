@@ -98,6 +98,27 @@ def test_progression_precise_policy_target_controls_errors_and_responsive_keyboa
             assert applied['approvals'][-1]['action']=='APPLY_APPROVED_POLICY'
             assert applied['activation_status']=='BLOCKED'
 
+            # A saved review's old policy cannot overwrite a later explicit
+            # destination-week target in either numeric direction.
+            from test_planner import proposal as manual_proposal
+            for chosen_m in (80000,40000):
+                raw=manual_proposal(facts['snapshot'],request_id='override-'+str(chosen_m),expected_revision=applied['version_id'],
+                    cause_code='USER_EDIT',options=[{'option_id':'manual','label':'Runner chosen replacement','target_m':chosen_m}])
+                pending=page.request.post(base+PLAN+'/events',data=raw).json()['record']
+                chosen=page.request.post(base+PLAN+'/events',data={'action':'APPROVE_TARGET','request_id':'approve-'+str(chosen_m),
+                    'expected_revision':pending['version_id'],'candidate_id':pending['proposal']['candidate_id'],'option_id':'manual','confirm':True,
+                    'actor':'Synthetic browser runner','reason':'Explicit replacement'}).json()['record']
+                page.reload()
+                form('Prepare progression review').get_by_label('Review note',exact=True).fill('Unrelated note after explicit override')
+                review=submit('Prepare progression review',BASE+'/proposals','#progression-record')
+                applied=page.request.get(base+PLAN).json()['current']
+                assert applied['active_approved_m']==chosen_m and applied['approvals']==chosen['approvals']
+                assert review['result']['automatic_authorization'] is None
+                expect(page.get_by_text('A different target is already approved for this week.',exact=False)).to_be_visible()
+                choice=form('Approve selected target').get_by_label('Target option',exact=True)
+                choice.select_option('hold')
+                expect(choice).to_have_value('hold')
+
             # Malformed values and concurrent policy edits fail visibly without modifying history.
             form('Save policy version').get_by_label('Completion fraction required',exact=True).fill('NaN')
             submit('Save policy version',POLICY,'#progression-policy',status=422)
@@ -116,6 +137,11 @@ def test_progression_precise_policy_target_controls_errors_and_responsive_keyboa
                 page.set_viewport_size({'width':width,'height':850})
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 page.screenshot(path=str(tmp_path/f'progression-{width}.png'),full_page=True)
+            # Wider font metrics reproduce the intrinsic flex overflow found
+            # on Linux; the actual content must fit, without hiding overflow.
+            page.add_style_tag(content='body{font-family:monospace}')
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            assert page.locator('#capacity-sessions').evaluate('(x)=>x.getBoundingClientRect().right<=x.parentElement.getBoundingClientRect().right')
             assert not errors
             assert bad_responses==[422,409]
             assert all('Failed to load resource' in value and any(str(status) in value for status in (422,409)) for value in console_errors)
