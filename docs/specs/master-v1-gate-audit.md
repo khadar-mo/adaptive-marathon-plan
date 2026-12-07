@@ -41,7 +41,7 @@ features; it does not establish compliance with the new granular gates.
 | G6 — Validation/snapshots | SOFTWARE_IMPLEMENTED | Immutable T/K/C snapshots, scheduled forecasts, qualified holdouts and a common error ledger | Prospective personal validation remains open | G0–G5 and dated G1 source history |
 | P0 — FitnessSnapshot adapter | SOFTWARE_IMPLEMENTED | Real G6 adapter, exact START-week accounting, immutable decisions and explicit target approval primitives | Independent final review/CI; no scheduler or baseline dose policy | G6, dated G1/G3 evidence, #38 and #46 |
 | P1 — Starting volume approval | SOFTWARE_IMPLEMENTED | Frozen four-calendar-week baseline, historical sustained windows, explicit manual/approval/rejection paths, immutable option ledger | Final independent review/CI; real runner approval and prospective coaching validation remain separate | Merged P0; usable history or explicit runner-entered target |
-| P2 — Weekly progression | NOT_STARTED | No progression decisions | Versioned progression policy and history decisions | P1 and approved targets |
+| P2 — Weekly progression | SOFTWARE_IMPLEMENTED | Exact versioned policy, frozen readiness/completion, concrete capacity/spacing and explicit policy grants; immutable target decisions | Final independent review/CI; real policy/dose acceptance and prospective validation remain separate | Merged P0/P1, #52/#53; activation awaits P4 |
 | P3 — Workout candidates | NOT_STARTED | Source sport tags are displayed; no workout classification/selection | Long-run/quality/easy candidates with exact distance and evidence | P0–P2 |
 | P4 — Flexible scheduling | NOT_STARTED | No availability or schedule model | Exact approved mileage preservation, feasible placement or explicit CONFLICT | Approved targets and P3 candidates |
 | P5 — Recovery/S&C | NOT_STARTED | No feedback or S&C workflow | Structural adaptation, explicit mileage-reduction approval and separate S&C | P4 and contextual inputs |
@@ -427,3 +427,27 @@ and sources through explicit manual approval and replay. Only aggregate results
 are recorded here. The [ten-item P1 acceptance report](p1-acceptance.md) covers
 API, real browser precision and decision checks. Human acceptance of an actual
 training dose and personal scientific validation remain open.
+
+## Weekly progression — issue #21
+
+P2 records exact, provisional policy revisions and frozen evidence for BUILD,
+HOLD, PLANNED_EASIER, RECOVERY_REVIEW, TAPER and INSUFFICIENT. Completion uses the
+latest eligible prescribed week; three complete weeks must occur within the
+preceding four calendar weeks. BUILD requires ordinary readiness, policy/phase
+support and concrete #53 placements covering the proposed metres, including the
+declared gap from the last completed run. Unproven capacity or spacing holds for
+review. No day-count shortcut or unconfigured physiological threshold is used.
+
+An actual runner action grants only a specific policy and established approved
+target lineage. Supported routine choices record APPLY_APPROVED_POLICY with that
+grant; they never fabricate athlete approval. Baseline, deliberate easier or
+recovery cuts, alternatives and warning/review decisions remain explicit.
+Original/current targets, deduplicated actuals, remaining and overage stay
+distinct. #56 input refresh preserves approved targets and supersedes stale
+pending candidates. P0/P1 replay remains compatible and P4 activation stays blocked.
+
+Independent normal-HTTP checks matched W1 and the explicit policy lineage. A
+separate completed-run spacing counterexample was corrected and independently
+rerun successfully. The [ten-item P2 report](p2-acceptance.md) records API, exact
+browser editing, concurrency, replay and CI/review requirements. Actual runner
+acceptance of a policy or dose and personal coaching validity remain unverified.

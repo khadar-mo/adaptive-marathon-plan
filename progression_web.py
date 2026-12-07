@@ -4,7 +4,7 @@ from decimal import Decimal
 import json
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, HTTPException, Path, Request
+from fastapi import APIRouter, HTTPException, Path, Query, Request
 from fastapi.responses import HTMLResponse
 
 from availability_web import reject_constant, unique_object
@@ -82,7 +82,8 @@ def replay(request: Request, week: str, identity: str = Path(pattern=r"^[a-f0-9]
 
 
 @router.get("/progression", response_class=HTMLResponse)
-def page(request: Request, week: str | None = None, version: str | None = None, policy: str | None = None):
+def page(request: Request, week: str | None = None, version: str | None = None,
+         policy: str | None = Query(None, pattern=r"^[a-zA-Z0-9_-]{1,100}$")):
     import progression_views
     today = datetime.now(ZoneInfo("Europe/London")).date()
     week = week or (today - timedelta(days=today.weekday()) + timedelta(weeks=1)).isoformat()

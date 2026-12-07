@@ -453,6 +453,32 @@ versions and calculation replay are available below `/api/baseline/weeks/{Monday
 Target decisions use the existing planner event API. See the
 [P1 acceptance report and API contract](docs/specs/p1-acceptance.md).
 
+## Review weekly progression
+
+From **Planner**, open **Weekly progression**. Save an explicit versioned policy,
+then review a future week using a saved snapshot, readiness policy and concrete
+workouts with supported pace bounds. The page shows completion/coverage gates,
+the selected phase, calendar placements, declared spacing, alternatives and
+original/current/completed/remaining/overage metres. Missing or conflicting
+readiness, capacity or spacing keeps HOLD/REVIEW.
+
+The default 0.90 completion fraction, 5% relative cap and 5 km absolute cap are
+provisional. Spacing and easier-week reference/reduction must be explicitly
+configured. Exact decimal values and prior revisions survive later note edits.
+The review preserves selected runner input versions unless you check **Use
+current saved goal, preferences and availability**.
+
+A separate **Approve policy** action can grant routine BUILD targets for that
+exact policy and approved target lineage. Only fully demonstrated gates use the
+grant; the ledger names `APPLY_APPROVED_POLICY` and its real approval source.
+Changing the policy requires a new grant. Initial baseline, manual alternatives,
+recovery cuts, review requests and easier weeks require explicit target approval.
+No target decision activates a schedule; P4 must validate its allocation first.
+
+Policy routes are below `/api/progression/policies`; weekly reviews, immutable
+versions and replay are below `/api/progression/weeks/{Monday}`. See the
+[P2 acceptance report and API contract](docs/specs/p2-acceptance.md).
+
 ## Compare performance estimators
 
 On **Best efforts**, choose **Compare performance estimators**. Select an event

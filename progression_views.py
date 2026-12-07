@@ -10,22 +10,25 @@ import views
 
 
 def input_field(name, label, value="", *, kind="text", required=False):
-    return f'<label>{e(label)}<input type="{kind}" name="{name}" value="{e(str(value))}"{" required" if required else ""}></label>'
+    return f'<label>{e(label)}<input type="{kind}" name="{name}" aria-label="{e(label)}" value="{e(str(value))}"{" required" if required else ""}></label>'
 
 
-def area(name, label, value=""):
-    return f'<label>{e(label)}<textarea name="{name}" aria-label="{e(label)}" maxlength="8000">{e(value or "")}</textarea></label>'
+def area(name, label, value="", *, required=False, max_length=8000):
+    value = value if value is not None else ""
+    # HTML strips a leading LF and normalizes CRLF. Keep untouched API text exact.
+    return (f'<label>{e(label)}<textarea name="{name}" aria-label="{e(label)}" maxlength="{max_length}"'
+            f' data-exact-text="{e(json.dumps(value))}"{" required" if required else ""}>\n{e(value)}</textarea></label>')
 
 
 def select(name, label, choices, value):
     options = ''.join(f'<option value="{e(key)}"{" selected" if key==value else ""}>{e(text)}</option>' for key,text in choices)
-    return f'<label>{e(label)}<select name="{name}">{options}</select></label>'
+    return f'<label>{e(label)}<select name="{name}" aria-label="{e(label)}">{options}</select></label>'
 
 
 def form(kind, url, label, fields, event):
     return (f'<form class="progression-form" action="{url}" data-kind="{kind}" data-event="{e(json.dumps(event))}">'
         f'<fieldset><legend>{e(label)}</legend>{fields}' + input_field("actor", "Decided by", required=True)
-        + area("reason", "Decision reason") + f'<button type="submit">{e(label)}</button><p role="status"></p></fieldset></form>')
+        + area("reason", "Decision reason", required=True) + f'<button type="submit">{e(label)}</button><p role="status"></p></fieldset></form>')
 
 
 def session_row(session, library, index):
@@ -40,7 +43,7 @@ def page(week, state, record, snapshots, policies, ready_policies, library, key,
     key = key or (record["policy"]["policy_key"] if record else versions[0]["policy_key"] if versions else "build")
     policy = next((p for p in versions if p["policy_key"] == key), None)
     plan, source = state["plan"], state["source"]
-    body = (f'<h1>Weekly progression</h1><p>Review the next week’s target from completed training, readiness and declared time. '
+    body = (f'<p>Review the next week’s target from completed training, readiness and declared time. '
             'The numerical policy is provisional. A target decision does not activate a schedule.</p>'
             f'<form method="get"><label>Week beginning Monday<input type="date" name="week" value="{week}" required></label>'
             '<button>Open week</button></form>'
@@ -93,7 +96,7 @@ def page(week, state, record, snapshots, policies, ready_policies, library, key,
         if versions:
             body+='<p>Open a policy: '+ ' · '.join(f'<a href="/progression?week={week}&policy={e(k)}">{e(k)}</a>' for k in dict.fromkeys(p['policy_key'] for p in versions))+'</p>'
         config=policy['config'] if policy else progression.Configuration(effective_from_week=week).model_dump(mode='json')
-        fields=input_field('name','Policy name',policy['name'] if policy else 'My progression policy',required=True)
+        fields=area('name','Policy name',policy['name'] if policy else 'My progression policy',required=True,max_length=200)
         fields+=input_field('effective_from_week','Policy starts Monday',config['effective_from_week'],kind='date',required=True)
         fields+=input_field('effective_through_week','Policy ends Monday (optional)',config['effective_through_week'] or '',kind='date')
         for name,label in (('completion_gate','Completion fraction required'),('step_relative','Relative increase cap'),('step_absolute_m','Absolute increase cap (metres)'),
@@ -122,6 +125,8 @@ def page(week, state, record, snapshots, policies, ready_policies, library, key,
         if snapshots and versions:
             submitted=record['submitted'] if record else {}
             fields=select('snapshot_id','Saved FitnessSnapshot',[(s['id'],'T '+s['event_cutoff']+' · '+s['kind']) for s in snapshots],submitted.get('snapshot_id',snapshots[0]['id']))
+            if record:
+                fields+='<label><input type="checkbox" name="use_current_runner_inputs"> Use current saved goal, preferences and availability</label><p>Otherwise retain the exact runner input versions from this review. If its calendar was absent, a new review resolves any calendar now saved.</p>'
             fields+=select('policy_version','Progression policy version',[(p['version_id'],p['name']+' · version '+str(p['revision'])) for p in versions],policy['version_id'] if policy else versions[0]['version_id'])
             ready=ready_policies if isinstance(ready_policies,list) else ready_policies.get('policies',[])
             fields+=select('readiness_policy_version','Readiness policy',[(p['version'],p['version']) for p in ready],submitted.get('readiness_policy_version',readiness.DEFAULT_POLICY))
@@ -135,6 +140,8 @@ def page(week, state, record, snapshots, policies, ready_policies, library, key,
             fields+=area('note','Review note',submitted.get('note'))
             event={'request_id':str(uuid4()),'expected_revision':plan['version_id'] if plan else None,'expected_progression':state['current']['version_id'] if state['current'] else None,
                    'expected_source_revision':source['version_id'] if source else None}
+            if record:
+                event.update(goal_version=record['source_versions']['goal'],preferences_version=record['source_versions']['preferences'],availability_version=record['source_versions']['availability'])
             body+=form('proposal',f'/api/progression/weeks/{week}/proposals','Prepare progression review',fields,event)
             body+='<template id="capacity-template">'+session_row({},library,1)+'</template>'
         else:
@@ -147,6 +154,7 @@ def page(week, state, record, snapshots, policies, ready_policies, library, key,
 
 SCRIPT = r"""<script>
 const capacityLibrary=JSON.parse(document.getElementById('capacity-library').textContent);
+document.querySelectorAll('[data-exact-text]').forEach(field=>field.addEventListener('input',()=>{field.dataset.edited='true';}));
 function setupSession(row,changed=false){
   const choice=row.querySelector('[name=template]'), container=row.querySelector('.block-distances');
   if(changed)row.dataset.session='{}';
@@ -176,10 +184,14 @@ function whole(value,optional=false){
 }
 document.querySelectorAll('.progression-form').forEach(form=>form.addEventListener('submit',async event=>{
   event.preventDefault();const data=new FormData(form), body=JSON.parse(form.dataset.event), status=form.querySelector('[role=status]'), button=form.querySelector('[type=submit]');
+  const exactText=name=>{
+    const field=form.elements.namedItem(name);
+    return field.dataset.exactText!==undefined&&field.dataset.edited!=='true'&&field.value===field.defaultValue ? JSON.parse(field.dataset.exactText) : data.get(name);
+  };
   try{
-    body.actor=data.get('actor');body.reason=data.get('reason');
+    body.actor=data.get('actor');body.reason=exactText('reason');
     if(form.dataset.kind==='policy'){
-      body.name=data.get('name');body.note=data.get('note');body.config={};
+      body.name=exactText('name');body.note=exactText('note');body.config={};
       for(const name of ['effective_from_week','completion_gate','step_relative'])body.config[name]=data.get(name);
       for(const name of ['effective_through_week','minimum_session_spacing_s','easier_fraction'])body.config[name]=data.get(name)||null;
       body.config.step_absolute_m=whole(data.get('step_absolute_m'));
@@ -187,8 +199,12 @@ document.querySelectorAll('.progression-form').forEach(form=>form.addEventListen
       for(const name of ['easier_weeks','held_weeks'])body.config[name]=data.get(name).split(',').map(x=>x.trim()).filter(Boolean);
       body.config.auto_build=data.has('auto_build');
     }else if(form.dataset.kind==='proposal'){
-      for(const name of ['snapshot_id','policy_version','readiness_policy_version','phase','note'])body[name]=data.get(name);
-      for(const name of ['manual_target_reason','review_reason'])body[name]=data.get(name)||null;
+      if(data.has('use_current_runner_inputs')){
+        body.goal_version=null;body.preferences_version=null;body.availability_version=null;
+      }
+      for(const name of ['snapshot_id','policy_version','readiness_policy_version','phase'])body[name]=data.get(name);
+      body.note=exactText('note');
+      for(const name of ['manual_target_reason','review_reason'])body[name]=exactText(name)||null;
       body.manual_target_m=whole(data.get('manual_target_m'),true);body.search_budget=whole(data.get('search_budget'));body.sessions=[];
       for(const row of form.querySelectorAll('.capacity-session')){
         const selected=row.querySelector('[name=template]').value;if(!selected)continue;

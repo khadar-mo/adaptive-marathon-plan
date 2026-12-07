@@ -292,9 +292,9 @@ def calculate(facts, submitted, week):
         proposed_build = min(proposed_build, cfg["block_target_m"])
     capacity = facts["capacity"]
     fit = capacity["status"] == "FEASIBLE" and capacity["fixed_total_m"] == proposed_build and bool(event.sessions)
-    spacing = cfg["minimum_session_spacing_s"] is not None
     gaps = []
     placements = sorted(capacity["placements"], key=lambda p: (p["start_utc"], p["session_id"]))
+    spacing = cfg["minimum_session_spacing_s"] is not None and bool(placements) and len(placements) == len(event.sessions)
     actuals = facts["planner"]["snapshot"]["planner"]["actuals"]
     previous = max(actuals, key=lambda a: (a["end_utc"], a["activity_id"])) if actuals else None
     spacing_intervals = placements

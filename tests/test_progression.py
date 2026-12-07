@@ -1,9 +1,11 @@
 """P2 decisions via real FIT, census, context, calendar and approval interfaces."""
 from datetime import date, datetime, timedelta, timezone
 from copy import deepcopy
+import asyncio
 import json
 import sqlite3
 
+import httpx
 import pytest
 
 from demo_recordings import convert_datetime_to_timestamp
@@ -14,6 +16,7 @@ from test_fitness import steady
 from test_imports import history, server
 from test_readiness import scale, policy as readiness_policy
 from test_workout_templates import block, pace, submission as template_input
+from test_health import serve_database
 
 pytestmark = pytest.mark.anyio
 WEEK = "2026-11-30"
@@ -273,8 +276,135 @@ async def test_read_only_empty_and_malformed_configuration(history,tmp_path):
         for path in ('/progression?week='+WEEK,BASE,'/api/progression/policies'):
             assert (await client.get(path)).status_code==200
         assert not (tmp_path/'runs.sqlite3').exists()
+        assert (await client.get('/progression',params={'policy':'</script><script>alert(1)</script>'})).status_code==422
         for config in ({'completion_gate':'NaN'},{'step_relative':'-1'},{'easier_fraction':'0.2'}, {'step_absolute_m':True}):
             response=await client.post(POLICY,json={'request_id':'invalid','expected_revision':None,'name':'Bad','actor':'Synthetic','reason':'Invalid fixture',
                 'config':{'effective_from_week':WEEK,**config}})
             assert response.status_code==422,response.text
         assert not (tmp_path/'runs.sqlite3').exists()
+
+
+async def test_increment_rounding_preserves_exact_nonrounded_approved_target(history):
+    async with server() as client:
+        facts=await seed(client,prior_target=50001)
+        facts['sessions'][-1]['distances_m']={'easy':7501}
+        await grant(client,facts)
+        record=(await post(client,BASE+'/proposals',proposal(facts)))['record']
+        assert record['result']['candidate_m']==52501
+        assert record['result']['build_increment']['rounded_m']==2500
+        assert (await client.get(PLAN)).json()['current']['active_approved_m']==52501
+
+
+async def test_completion_uses_latest_eligible_prescribed_week_not_newer_open_week(history):
+    async with server() as client:
+        facts=await seed(client)
+        recent='2026-11-23'
+        baseline=(await post(client,'/api/baseline/weeks/'+recent+'/proposals',{'request_id':'newer-target','expected_revision':None,'expected_baseline':None,
+            'snapshot_id':facts['snapshot']['id'],'actor':'Synthetic runner','reason':'Newer approved target with incomplete week',
+            'manual_target_m':53000,'manual_target_reason':'Explicit target'}))['record']
+        facts['source']=(await post(client,'/api/planner/weeks/'+recent+'/events',{'action':'APPROVE_TARGET','request_id':'approve-newer',
+            'expected_revision':baseline['planner_revision_id'],'candidate_id':baseline['candidate_id'],'option_id':'manual','confirm':True,
+            'actor':'Synthetic runner','reason':'Approve precise newer target'}))['record']
+        for i,row in enumerate(facts['sessions']):row['distances_m']={'easy':8000 if i<4 else 7900}
+        await grant(client,facts,source_week=recent)
+        review=(await post(client,BASE+'/proposals',proposal(facts)))['record']
+        assert review['result']['source_week']==recent and review['result']['source_approved_m']==53000
+        assert review['result']['completion']['week']==PRIOR and review['result']['completion']['ratio']=={'numerator':'49','denominator':'50'}
+        assert review['result']['candidate_m']==55700 and review['result']['mode']=='BUILD'
+
+
+async def test_relevant_distance_disagreement_holds_without_changing_completed_sources(history):
+    from demo_recordings import example
+    async with server() as client:
+        facts=await seed(client)
+        start=convert_datetime_to_timestamp(datetime(2026,11,25,tzinfo=timezone.utc))
+        raw=example(start,records=[{'timestamp':start,'distance':0},{'timestamp':start+300,'distance':2000}],
+                    events=[],laps=[],distance=3000,timer=300,elapsed=300)
+        await upload(client,('distance-disagreement.fit',raw))
+        facts['snapshot']=await post(client,'/api/snapshots',{'as_of':T,'mode':'EVENT_TIME_RECONSTRUCTION'})
+        await grant(client,facts)
+        record=(await post(client,BASE+'/proposals',proposal(facts)))['record']
+        result=record['result']
+        assert result['discrepancies'] and not result['gates']['distance_evidence']
+        assert result['mode']=='HOLD' and result['candidate_m']==50000
+        assert result['automatic_authorization'] is None
+
+
+@pytest.mark.parametrize('missing',['pace','calendar','initial'])
+async def test_missing_proof_never_invents_capacity_or_initial_target(history,missing):
+    async with server() as client:
+        facts=await seed(client)
+        await grant(client,facts)
+        if missing=='pace':
+            raw=template_input(request_id='unpaced-template',name='No pace evidence',primary='EASY_AEROBIC',role='EASY',tags=[],blocks=[block('easy','EASY_VOLUME',52500)])
+            template=(await post(client,'/api/workout-templates/unpaced',raw))['record']
+            facts['sessions']=[{'session_id':'unpaced','template_id':'unpaced','template_version_id':template['version_id']}]
+        elif missing=='calendar':
+            await post(client,'/api/availability/'+WEEK,week_input(WEEK,request_id='empty-calendar',expected_revision=facts['calendar']['version_id']))
+        else:
+            # A week before the first approved target cannot borrow a future approval.
+            body=proposal(facts,expected_source_revision=None,manual_target_m=32123,manual_target_reason='Must use baseline instead')
+            record=(await post(client,'/api/progression/weeks/2026-10-19/proposals',body))['record']
+            assert record['result']['mode']=='INSUFFICIENT' and not record['result']['options']
+            assert record['candidate_id'] is None
+            plan=(await client.get('/api/planner/weeks/2026-10-19')).json()['current']
+            assert plan['active_approved_m'] is None and not plan['approvals']
+            return
+        record=(await post(client,BASE+'/proposals',proposal(facts)))['record']
+        assert not record['result']['gates']['capacity']
+        assert record['result']['mode']=='HOLD' and record['result']['candidate_m']==50000
+        assert record['result']['automatic_authorization'] is None
+
+
+async def test_completed_overage_is_deduplicated_and_never_rewritten_by_schedule_changes(history):
+    async with server() as client:
+        facts=await seed(client)
+        review=(await post(client,BASE+'/proposals',proposal(facts,manual_target_m=80000,manual_target_reason='Explicit synthetic target')) )['record']
+        approved=(await post(client,PLAN+'/events',{'action':'APPROVE_TARGET','request_id':'overage-approve','expected_revision':review['planner_revision_id'],
+            'candidate_id':review['candidate_id'],'option_id':'manual','confirm':True,'actor':'Synthetic runner','reason':'Choose 80km explicitly'}))['record']
+        raw=steady(92,distance=85000,elapsed=300,start=convert_datetime_to_timestamp(datetime(2026,12,1,tzinfo=timezone.utc)))
+        await upload(client,('85km.fit',raw),('duplicate.fit',raw))
+        claim={**census(WEEK),'observed_through':'2026-12-07T00:00:00Z','reported_at':'2026-12-07T00:00:00Z'}
+        response=await client.post('/api/workload/import',files={'file':('target-census.json',json.dumps(claim),'application/json')})
+        assert response.status_code==200,response.text
+        snapshot=await post(client,'/api/snapshots',{'as_of':'2026-12-07T00:00:00Z','mode':'EVENT_TIME_RECONSTRUCTION'})
+        before=(await client.get('/api/snapshots/'+snapshot['id'])).json()
+        changed=(await post(client,PLAN+'/events',{'action':'REFRESH','request_id':'completed-refresh','expected_revision':approved['version_id'],
+            'snapshot_id':snapshot['id'],'actor':'Synthetic runner','reason':'Schedule-only accounting update','cause_code':'SCHEDULE_ONLY'}))['record']
+        assert (changed['original_approved_m'],changed['active_approved_m'],changed['completed_m'],changed['remaining_m'],changed['overrun_m'])==(80000,80000,85000,0,5000)
+        assert len(changed['accounting']['actuals'])==1
+        assert (await client.get('/api/snapshots/'+snapshot['id'])).json()==before
+        assert (await client.get(PLAN+'/versions/'+approved['version_id'])).json()==approved
+        assert (await client.get(PLAN+'/versions/'+approved['version_id']+'/replay')).json()['status']=='IDENTICAL'
+
+
+async def test_two_real_processes_retry_race_and_stale_source_grant(tmp_path):
+    path=tmp_path/'concurrent.sqlite3'
+    with serve_database(path) as a,serve_database(path) as b:
+        async with httpx.AsyncClient(base_url=f'http://127.0.0.1:{a}',timeout=30) as first,httpx.AsyncClient(base_url=f'http://127.0.0.1:{b}',timeout=30) as second:
+            facts=await seed(first)
+            # Drain normal ingestion before racing planner transactions.
+            await first.post('/api/planner/input-refresh')
+            old_source=facts['source']
+            facts['source']=(await first.get('/api/planner/weeks/'+PRIOR)).json()['current']
+            if old_source['version_id']!=facts['source']['version_id']:
+                stale=await first.post(POLICY+'/approval',json={'request_id':'old-grant','expected_revision':facts['policy']['version_id'],
+                    'source_week':PRIOR,'source_revision':old_source['version_id'],'confirm':True,'actor':'Synthetic','reason':'Stale source'})
+                assert stale.status_code==409
+            await grant(first,facts)
+            body=proposal(facts)
+            outputs=await asyncio.gather(first.post(BASE+'/proposals',json=body),second.post(BASE+'/proposals',json=body))
+            assert all(r.status_code==200 for r in outputs),[r.text for r in outputs]
+            assert sorted(r.json()['replayed'] for r in outputs)==[False,True]
+            saved=outputs[0].json()['record']
+            assert outputs[1].json()['record']==saved
+            plan=(await first.get(PLAN)).json()['current']
+            bodies=[proposal(facts,request_id='compete-'+str(i),expected_progression=saved['version_id'],expected_revision=plan['version_id']) for i in range(2)]
+            outputs=await asyncio.gather(first.post(BASE+'/proposals',json=bodies[0]),second.post(BASE+'/proposals',json=bodies[1]))
+            assert sorted(r.status_code for r in outputs)==[200,409]
+            assert (await first.get(BASE+'/versions/'+saved['version_id']+'/replay')).json()['status']=='IDENTICAL'
+    # Restart is a public read; neither ledger is process-local state.
+    with serve_database(path) as port:
+        async with httpx.AsyncClient(base_url=f'http://127.0.0.1:{port}') as client:
+            assert len((await client.get(BASE)).json()['versions'])==2
+            assert (await client.get(PLAN)).json()['current']['active_approved_m']==52500
