@@ -71,6 +71,8 @@ def replay(request: Request, week: str, identity: str):
 
 @router.get("/planner", response_class=HTMLResponse)
 def page(request: Request, week: str | None = None, version: str | None = None, saved: str | None = None):
+    import planner_refresh
+    import planner_refresh_web
     today = datetime.now(ZoneInfo("Europe/London")).date()
     week = week or (today - timedelta(days=today.weekday())).isoformat()
     store = request.app.state.store
@@ -78,7 +80,8 @@ def page(request: Request, week: str | None = None, version: str | None = None, 
     record = call(planner.read, store, week, version) if version else state["current"]
     if version and record is None:
         raise HTTPException(404, "Planner revision not found in this week.")
-    return planner_views.page(week, state, record, fm_snapshots.history(store), historical=bool(version), saved=saved)
+    handling = planner_refresh_web.panel(planner_refresh.status(store,week),week) if not version else ''
+    return planner_views.page(week, state, record, fm_snapshots.history(store), historical=bool(version), saved=saved,input_handling=handling)
 
 
 @router.get("/planner/contract", response_class=HTMLResponse)

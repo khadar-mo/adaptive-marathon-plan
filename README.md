@@ -411,6 +411,21 @@ revision and idempotency checks. Exact prior revisions and replay are available
 under `/api/planner/weeks/{Monday}/versions/{id}`. See the
 [P0 acceptance report and policy integration contract](docs/specs/p0-acceptance.md).
 
+Existing planning weeks pick up committed runs, corrected measurements, runner
+reports and calendar changes in the background, normally within 15 seconds after
+an import finishes. The **Automatic input handling** section links each check to
+its source and saved plan revision, including checks that leave the plan unchanged.
+The approved distance stays fixed; a new input grants no approval or activation.
+Incomplete running history keeps a known subtotal and an unknown remainder.
+Viewing history or the planner does not create a first plan.
+
+For local diagnostics, `POST /api/planner/input-refresh` processes pending inputs;
+`GET /api/planner/input-refresh?week=YYYY-MM-DD` reads status. Exact source events
+and immutable handler inputs are available under `/api/planner/input-events/{id}`
+and `/api/planner/input-handlings/{id}`. Later scheduling and recovery policies can
+consume the recorded expected revision without recalculating or replacing frozen
+evidence. See the [automatic input handling acceptance record](docs/specs/planner-refresh-acceptance.md).
+
 ## Review a starting weekly distance
 
 From **Planner**, open **Starting weekly distance**. Select a saved snapshot and
