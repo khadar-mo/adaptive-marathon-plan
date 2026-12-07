@@ -137,7 +137,7 @@ class Session(Input):
 
 class EditSessions(ContextEvent):
     action: Literal["EDIT_SESSIONS"]
-    cause_code: Literal["SCHEDULE_ONLY"] = "SCHEDULE_ONLY"
+    cause_code: Literal["SCHEDULE_ONLY", "RECOVERY_PROPOSAL"] = "SCHEDULE_ONLY"
     sessions: list[Session] = Field(max_length=70)
 
 
@@ -408,7 +408,7 @@ def save(store, week, raw):
         return save_in_db(db, week, raw)
 
 
-def save_in_db(db, week, raw, *, at=None, progression=None, scheduling=None):
+def save_in_db(db, week, raw, *, at=None, progression=None, scheduling=None, recovery_approval=False):
     """Append one event inside the caller's write transaction, without committing it."""
     availability.week_bounds(week)
     event = EVENT.validate_python(raw)
@@ -425,6 +425,9 @@ def save_in_db(db, week, raw, *, at=None, progression=None, scheduling=None):
     prior = current(db, week)
     if event.expected_revision != (prior["version_id"] if prior else None):
         raise Conflict("The plan changed. Reload its current revision before deciding.")
+    if (isinstance(event, Approval) and (prior or {}).get("proposal")
+            and prior["proposal"].get("policy_version")=="recovery-adaptation-v1" and not recovery_approval):
+        raise ValueError("Approve this recovery reduction through its current recovery review, including its warnings and input check.")
     at = wi.utc(at or availability.now())
     if isinstance(event, ContextEvent):
         facts = context(db, week, event, at)
