@@ -257,7 +257,8 @@ def reduce(week, prior, event, facts, event_id, at):
                 "snapshot_id": facts["snapshot"]["header"]["id"], "config_id": VERSION,
                 "approval_policy": CONFIG["approval_policy"], "result": "RECORDED"}
     if isinstance(event, Proposal):
-        if active is None and cause != "BASELINE_INITIAL":
+        progression = facts.get("progression")
+        if active is None and cause != "BASELINE_INITIAL" and not progression:
             raise ValueError("An initial target must be an explicitly approved BASELINE_INITIAL proposal.")
         if active is not None and cause == "BASELINE_INITIAL":
             raise ValueError("A baseline is already approved; use an explicit revision cause.")
@@ -267,8 +268,30 @@ def reduce(week, prior, event, facts, event_id, at):
                      "previous_approved_m": active, "cause_code": cause, "options": [o.model_dump() for o in event.options],
                      "evidence": [e.model_dump() for e in event.evidence], "policy_version": event.policy_version,
                      "policy_parameters": event.policy_parameters, "foundation_config": CONFIG}
+        if progression:
+            candidate["progression"] = progression
         proposal = {**candidate, "candidate_id": digest(candidate), "status": "PENDING_APPROVAL", "event_id": event_id}
         decision.update(candidate_id=proposal["candidate_id"], approval_required=True, options=proposal["options"], result="PENDING_APPROVAL")
+        if progression and progression["automatic_authorization"]:
+            # Only the transaction-local P2 builder supplies this context. A
+            # standing policy grant is not a new athlete confirmation.
+            selected = next(o for o in proposal["options"] if o["option_id"] == "calculated")
+            approval = {"action": "APPLY_APPROVED_POLICY", "candidate_id": proposal["candidate_id"],
+                        "proposal_event_id": event_id, "option_id": "calculated", "approved_m": selected["target_m"],
+                        "actor": "Approved progression policy", "decided_at": at, "event_id": event_id,
+                        "expected_revision": event.expected_revision, "reason": "All recorded routine BUILD gates passed.",
+                        "policy_grant": progression["automatic_authorization"],
+                        "source_approved_revision": progression["source_approved_revision"],
+                        "root_approval_id": progression["root_approval_id"]}
+            approval["approval_id"] = digest(approval)
+            approvals.append(approval)
+            active = selected["target_m"]
+            if original is None:
+                original = active
+            proposal.update(status="APPROVED", approval_id=approval["approval_id"])
+            decision.update(selected_option_id="calculated", approval_id=approval["approval_id"],
+                            approval_required=False, result="POLICY_TARGET_APPLIED",
+                            approval_policy="explicit-approved-progression-policy-v1")
     elif isinstance(event, Approval):
         if not proposal or proposal["status"] != "PENDING_APPROVAL" or proposal["candidate_id"] != event.candidate_id:
             raise Conflict("This candidate is no longer awaiting approval. Reload the current revision.")
@@ -352,6 +375,9 @@ def reduce(week, prior, event, facts, event_id, at):
               "proposal": proposal, "approvals": approvals, "acknowledgements": acknowledgements,
               "decision": decision, "conflict": conflict, "uncertainty": ledger,
               "snapshot": {k: facts["snapshot"][k] for k in ("header", "adapter_version", "lineage", "configuration", "validation", "freshness")}}
+    lineage = (facts.get("progression") if isinstance(event, Proposal) else None) or (prior or {}).get("progression_lineage")
+    if lineage:
+        record["progression_lineage"] = lineage
     record["candidate_output_hash"] = digest({k: record[k] for k in ("source_versions", "snapshot_id", "config", "accounting", "sessions", "proposal", "active_approved_m", "original_approved_m", "remaining_m", "status")})
     record["version_id"] = digest(record)
     return record
@@ -362,7 +388,7 @@ def save(store, week, raw):
         return save_in_db(db, week, raw)
 
 
-def save_in_db(db, week, raw, *, at=None):
+def save_in_db(db, week, raw, *, at=None, progression=None):
     """Append one event inside the caller's write transaction, without committing it."""
     availability.week_bounds(week)
     event = EVENT.validate_python(raw)
@@ -382,6 +408,10 @@ def save_in_db(db, week, raw, *, at=None):
     at = wi.utc(at or availability.now())
     if isinstance(event, ContextEvent):
         facts = context(db, week, event, at)
+        if progression is not None:
+            if not isinstance(event, Proposal) or event.policy_parameters.get("progression_input_hash") != digest(progression):
+                raise ValueError("Progression continuation requires its matching internal frozen evidence.")
+            facts["progression"] = progression
     else:
         if prior is None:
             raise Conflict("Create a snapshot-backed candidate before making this decision.")

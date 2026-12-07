@@ -100,7 +100,7 @@ def page(week, state, record, snapshots, *, historical=False, saved=None):
     body = (f'<form method="get"><label>Week beginning Monday<input type="date" name="week" value="{e(week)}" required></label>'
             '<button>Open week</button></form>'
             '<p><a href="/validation">Fitness snapshots</a> · <a href="/workload">Running census and workload</a> · '
-            f'<a href="/availability?week={week}">Weekly availability</a> · <a href="/baseline?week={week}">Starting weekly distance</a> · <a href="/planner/contract">Planner contract</a></p>')
+            f'<a href="/availability?week={week}">Weekly availability</a> · <a href="/baseline?week={week}">Starting weekly distance</a> · <a href="/progression?week={week}">Weekly progression</a> · <a href="/planner/contract">Planner contract</a></p>')
     if saved and record and saved == record["version_id"]:
         body += f'<p role="status">Saved revision {record["revision"]}.</p>'
     body += inspect(record) if record else '<p>No planner revision for this week. Choose a saved FitnessSnapshot to inspect its completed runs.</p>'
