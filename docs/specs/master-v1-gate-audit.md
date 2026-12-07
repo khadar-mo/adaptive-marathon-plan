@@ -45,7 +45,7 @@ features; it does not establish compliance with the new granular gates.
 
 | P3 — Workout candidates | SOFTWARE_IMPLEMENTED | Frozen template choices, rational long-run ranking, dated L30, exact easy remainder and calibrated time accounting | Final independent review/CI; joint scheduling and real athlete/scientific validation remain separate | Merged P0/P1, templates and readiness; P2 is independent |
 | P4 — Flexible scheduling | SOFTWARE_IMPLEMENTED | Exact integer allocation, real UTC windows, proved capacity bounds, candidate-specific activation and durable input-triggered reallocation | Final independent review/CI; athlete/scientific acceptance and global soft optimum remain separate | Merged P2/P3, #53/#56; P5 owns recovery/strength programming |
-| P5 — Recovery/S&C | NOT_STARTED | No feedback or S&C workflow | Structural adaptation, explicit mileage-reduction approval and separate S&C | P4 and contextual inputs |
+| P5 — Recovery/S&C | SOFTWARE_IMPLEMENTED | Frozen feedback response, same-distance attempt, separate exact reduction consent and joint strength alternatives; normal input-driven revisions | Final independent review/CI; actual runner consent and personal recovery/placement validity remain separate | Merged P4, #52/#56 and contextual inputs |
 | P6 — Taper/fueling/forecast | NOT_STARTED | No forecasting implementation | Approved taper policy, data-only fueling stub, labelled experimental golden path | Earlier planning gates and validated input contracts |
 | P7 — Audit/outcomes | NOT_STARTED | Import audit exists, but no planning audit | Immutable approvals/revisions, validation and outcome tracking | Planning decisions and outcome data |
 
@@ -502,3 +502,34 @@ source timezones/week boundaries. Twelve focused regressions and the independent
 3,564-case interval oracle passed. All 21 affected API/Chromium/background/retry
 checks passed. Existing-input W2/W3, background/replay and exact approval/retry
 checks also passed on corrected `3d7cd30`; final-head CI/review remain merge gates.
+
+## Recovery and strength response — issue #24
+
+P5 reuses the shared readiness interpretation and existing pre-week, post-run,
+wellness and strength records. It records timing/structure/intensity attempts at
+the unchanged approved target before an optional explained lower-target proposal.
+Only exact current candidate consent changes the current target; original targets
+and actuals remain distinct. New evidence invalidates stale consent, and an old
+successful retry cannot overwrite a later pain/illness review. Persistent concern
+and pain retain P4's activation block after target approval.
+
+Planned strength has stable identities, actual availability, runner-owned loading
+and separate completion links. Joint alternatives preserve running metres and
+running-start limits. Heavy lower-body classification, proximity weight and the
+provisional elapsed-UTC window are explicit; missing timing/classification keeps
+review. A completion whose known or possible source-date UTC interval is wholly
+outside the target week cannot remove its reservation; UTC-crossing intervals and
+genuine missing-time uncertainty remain distinguished. Bounded
+placement ranking is not a global optimum or physiological safety claim.
+
+Independent normal-HTTP checks on an existing synthetic 42-FIT/80,000 m plan
+confirmed a same-volume easy substitution, a separate pending 60,000 m proposal,
+exact consent, stale/repeated decision behavior and unchanged historical replay.
+Thursday/Sunday gym alternatives selected the lower-proximity fit, with an
+explicit trade-off when only Sunday remained. Production background illness
+entry, no-op delivery and restart preserved the 60,000 current/80,000 original
+targets and caution. Actual Chromium checks cover precise unrelated edits,
+keyboard consent, mobile/desktop widths and read-only history. The
+[ten-item P5 acceptance record](p5-acceptance.md) maps the normative fixtures and
+API contract. Final-head review and CI remain merge gates; actual athlete consent,
+personal scientific validity and recovery benefit remain unverified.

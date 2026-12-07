@@ -568,6 +568,23 @@ and explicit scheduling configuration. The `/approval` route binds consent to th
 exact candidate and warning IDs. Immutable `/versions/{id}` and `/replay` routes
 retain the original evidence. See the [P4 acceptance and API contract](docs/specs/p4-acceptance.md).
 
+From **Planner → Recovery and strength**, apply current readiness and post-run
+feedback to the approved week. The first attempt rearranges timing or uses
+supported easy volume at the same distance. An optional runner-entered lower
+target appears as a separate proposal and needs exact approval. Pain, illness
+and persistent concern retain review after that decision. Existing context forms
+record feedback, wellness and completed strength; normal input refresh updates
+the saved recovery review without changing the approved distance automatically.
+
+Enter planned strength separately with real available windows and an explicit
+yes/no/unknown heavy lower-body classification. The page compares joint running
+and strength placements, shows proximity trade-offs and preserves zero running
+metres for strength. Exercise selection and loading remain runner-owned. A later
+context record can complete the planned session without reserving it twice.
+Saved decisions, precise configuration, previous reviews and replay remain
+inspectable. See the [P5 acceptance and API contract](docs/specs/p5-acceptance.md)
+for configuration, missingness and approval boundaries.
+
 ## Check local storage
 
 In another terminal, run `python3 runs.py health`. It calls only `GET http://127.0.0.1:8001/health`. The server opens SQLite read-only and reads its schema. A readable database, including an empty one, returns HTTP 200 and `{"status":"ok"}`. A missing, unreadable or invalid database returns 503. The CLI exits nonzero on failure. To check health before the first import, create an empty database with `python3 -c "from pathlib import Path; Path('runs.sqlite3').touch(mode=0o600)"` in the working directory.

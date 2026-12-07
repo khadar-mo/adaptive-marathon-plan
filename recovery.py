@@ -1,11 +1,12 @@
 """P5: frozen feedback responses, separate reduction consent and joint S&C slots."""
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
 from fractions import Fraction
 from itertools import product
 import json
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import Field, field_serializer, model_validator
 
@@ -120,18 +121,26 @@ def overlap(a,b):
 
 
 def completion_timing(actual,week):
-    """A known completion must intersect this week; missing time is not proof."""
-    if not actual.get("observed_at") or actual.get("duration_s") is None:
+    """Reject definite non-overlap; a possible source-day overlap stays unknown."""
+    if actual.get("duration_s") is None:
         return "UNKNOWN"
     _,_,lower,upper=availability.week_bounds(week)
-    start=wi.stamp(actual["observed_at"])
+    observed=actual.get("observed_at")
     try:
-        end=start+timedelta(microseconds=solver.ceil_microseconds(actual["duration_s"]))
+        duration=timedelta(microseconds=solver.ceil_microseconds(actual["duration_s"]))
+        if observed:
+            start=latest_start=wi.stamp(observed)
+        else:
+            if not actual.get("local_date") or not actual.get("timezone"):return "UNKNOWN"
+            local=datetime.combine(availability.calendar_day(actual["local_date"]),time(),ZoneInfo(actual["timezone"]))
+            start=local.astimezone(timezone.utc)
+            latest_start=(local+timedelta(days=1)).astimezone(timezone.utc)
+        latest_end=latest_start+duration
     except OverflowError:
         return "UNKNOWN"
-    if end<=start or end<=lower or start>=upper:
-        raise ReviewRequired("A known completed strength interval must overlap the selected London week to complete its planned session.")
-    return "OVERLAPS_WEEK"
+    if duration<=timedelta() or latest_end<=lower or start>=upper:
+        raise ReviewRequired("The completed strength interval or possible source-date interval must overlap the selected London week to complete its planned session.")
+    return "OVERLAPS_WEEK" if observed else "UNKNOWN"
 
 
 def strength_inputs(db,week,config,facts,base_config):

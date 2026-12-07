@@ -215,18 +215,49 @@ def test_completion_uses_utc_overlap_with_explicit_missing_time(start,duration,e
     else:assert recovery.completion_timing(actual,'2026-12-14')==expected
 
 
-async def test_completion_missing_time_retains_review_even_when_old_local_date_is_outside_week(history):
+async def test_date_only_old_completion_is_rejected_without_revising_plan(history):
     async with server() as client:
         record=(await post(client,'/api/context/records',{'kind':'strength','source':'recovery-test','source_id':'undated-gym',
             'local_date':'2026-10-01','timezone':'Europe/London','duration_s':'3600','status':'completed'}))['records'][0]
         week=await setup(client);body=await raw(client,week)
+        body['config']['planned_strength']=[gym(week,completed_record_id=record['record_id'])]
+        base='/api/recovery/weeks/'+week;before=(await client.get(base)).json()
+        response=await client.post(base+'/apply-feedback',json=body)
+        assert response.status_code==422 and 'possible source-date interval' in response.json()['detail']
+        assert (await client.get(base)).json()==before
+
+
+@pytest.mark.parametrize('local_date,zone,duration,expected',[
+    ('2026-10-01','Europe/London','3600','REJECT'),
+    ('2026-12-12','Europe/London','3600','REJECT'),
+    ('2026-12-13','Europe/London','3600','UNKNOWN'),
+    ('2026-12-13','Pacific/Honolulu','3600','UNKNOWN'),
+    ('2026-12-21','Pacific/Kiritimati','3600','UNKNOWN'),
+    ('2026-12-21','Europe/London','3600','REJECT'),
+    ('2026-12-21','America/New_York','3600','REJECT'),
+    ('2026-10-01','Europe/London',None,'UNKNOWN'),
+])
+def test_date_only_completion_uses_source_timezone_possible_interval(local_date,zone,duration,expected):
+    actual={'local_date':local_date,'timezone':zone,'duration_s':duration,'observed_at':None}
+    if expected=='REJECT':
+        with pytest.raises(recovery.ReviewRequired):recovery.completion_timing(actual,'2026-12-14')
+    else:assert recovery.completion_timing(actual,'2026-12-14')==expected
+
+
+async def test_completion_genuinely_missing_time_retains_review(history):
+    async with server() as client:
+        record=(await post(client,'/api/context/records',{'kind':'strength','source':'recovery-test','source_id':'today-undated-gym',
+            'local_date':datetime.now(timezone.utc).date().isoformat(),'timezone':'UTC','duration_s':'3600','status':'completed'}))['records'][0]
+        week=await setup(client,weeks_ahead=0);body=await raw(client,week)
         body['config']['planned_strength']=[gym(week,completed_record_id=record['record_id'])]
         saved=(await post(client,'/api/recovery/weeks/'+week+'/apply-feedback',body))['record']
         assert saved['result']['strength']['completed_links'][0]['timing']=='UNKNOWN'
         assert saved['result']['strength']['unknown_times']==[record['version_id']]
         schedule=(await client.get('/api/scheduling/weeks/'+week)).json()['current']
         assert 'STRENGTH_TIME_UNKNOWN' in schedule['result']['activation_blockers']
-        assert schedule['result']['lifecycle_status']=='REVIEW'
+        # Elapsed windows can also make this current week infeasible. Neither
+        # outcome may activate the plan or treat the unknown time as clearance.
+        assert (await client.get('/api/planner/weeks/'+week)).json()['current']['activation_status']=='BLOCKED'
 
 
 async def test_new_feedback_background_pending_lifetime_stale_consent_and_retry(history):
