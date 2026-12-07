@@ -250,6 +250,9 @@ def prepare_in_db(db,week,raw,*,at=None,ingress_active=False,decision=None,opera
     if prior and candidate["version_id"]!=prior["candidate_version_id"] and not event.replace_workout_policy:
         raise planner.Conflict("Workout choices changed. Explicitly use the current workout policy before applying feedback.")
     source=deepcopy(candidate["submitted"] if not prior or event.replace_workout_policy else prior["base_workout_policy"])
+    if plan.get("taper_lineage"):
+        source["phase"]="TAPER"
+        source["adaptation_objective"]="Recovery at the explicitly approved taper target; preserve supported intensity and explicit template choices, with separate review of any quality substitution."
     config=submitted["config"]
     state=readiness.evaluate_in_db(db,readiness.Request(snapshot_id=plan["snapshot_id"],policy_version=config["readiness_policy_version"],scope=readiness.Scope(week=week)))
     base_config=submitted["scheduling_config"] or (prior["base_schedule_config"] if prior else old_schedule["submitted"]["config"])

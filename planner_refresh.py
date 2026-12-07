@@ -95,6 +95,8 @@ def discover(db, at):
         identity = wi.digest({'source':source,'source_key':key})
         db.execute('INSERT OR IGNORE INTO planner_input_sources VALUES (?,?,?,?,?,?,NULL)',
                    (identity,source,key,at,known,wi.encoded(value)))
+    import preparation_events
+    preparation_events.discover(db, at)
 
 
 def scope_date(record, end):
@@ -196,11 +198,16 @@ def frozen_projection(db, facts, week):
                                 'coverage':history_coverage,'processing_gaps':history_gaps,'unassigned':unassigned,
                                 'intensity':intensity,'profiles':profiles},
             'goal':facts['goal'],'preferences':facts['preferences'],'availability':facts['availability'],
+            'race_accounting':facts['accounting'].get('race_accounting'),
             'configuration':{k:bundle['configuration'][k] for k in ('fitness','estimator','dated_active_fitness_config')}}
 
 
 def source_link(source):
     payload = json.loads(source['payload'])
+    if source['source'] in ('preparation_due','taper_policies'):
+        return '/goal-forecast' if payload.get('kind') == 'GOAL_REVIEW_DUE' else '/taper'
+    if source['source'] == 'planned_fueling_versions':
+        return '/planned-fueling?week='+payload['week']+'&version='+source['source_key']
     if source['source']=='availability_revisions':
         return '/availability?week='+payload['week']+'&version='+source['source_key']
     if source['source']=='runner_setting_revisions':
@@ -221,6 +228,12 @@ def source_link(source):
 
 def source_label(source):
     payload = json.loads(source['payload'])
+    if source['source'] == 'preparation_due':
+        return payload['kind'].replace('_',' ').capitalize()+' · '+payload['scheduled_date']
+    if source['source'] == 'taper_policies':
+        return 'Taper policy · revision '+str(payload['revision'])
+    if source['source'] == 'planned_fueling_versions':
+        return 'Optional planned fueling · revision '+str(payload['revision'])
     if source['source'] == 'availability_revisions':
         return 'Weekly availability · revision '+str(payload['revision'])
     if source['source'] == 'runner_setting_revisions':
@@ -237,6 +250,8 @@ def source_label(source):
 
 
 def source_relevance(source, prior, week, opened_at):
+    if source['source'] in ('preparation_due','planned_fueling_versions'):
+        return 'P6_SEPARATE_INPUT_HANDLER'
     if source['known_at'] is None:
         return 'UNKNOWN_SOURCE_TIME'
     if wi.stamp(source['known_at']) <= wi.stamp(opened_at):
@@ -329,13 +344,22 @@ def process_in_db(db, store, sources, snapshot_id, at):
 
 
 def refresh(store):
+    import preparation_events
     # Idle empty installs remain entirely read-only, including after many polls.
     with store.history() as db:
-        if not weeks(db):
+        if not weeks(db) and not preparation_events.has_work(db,wi.now()):
             return {'status':'NO_PLANNING_WEEKS','handlings':[]}
     publication = validation_refresh.refresh(store)
-    if publication['status'] in ('INGRESS_IN_PROGRESS','EMPTY_HISTORY'):
+    if publication['status'] == 'INGRESS_IN_PROGRESS':
         return {'status':publication['status'],'handlings':[]}
+    if publication['status'] == 'EMPTY_HISTORY':
+        # A due optional goal review is meaningful even before any runs exist.
+        # Initialize through the normal store/publication path, never fake data.
+        with store.connect(write=True,create=True):
+            pass
+        publication=validation_refresh.refresh(store)
+        if publication['status']=='INGRESS_IN_PROGRESS':
+            return {'status':publication['status'],'handlings':[]}
     with store.connect(write=True,create=True) as db:
         initialize(db)
         at=wi.now()
@@ -359,11 +383,12 @@ def refresh(store):
             sources = [dict(r) for r in db.execute('SELECT * FROM planner_input_sources WHERE processed_at IS NULL ORDER BY rowid')]
             snapshot=publication['snapshot_id']
             handlings=process_in_db(db,store,sources,snapshot,wi.now())
+            preparation=preparation_events.process(db,store,sources,snapshot,wi.now())
             db.execute("UPDATE planner_refresh_attempts SET status='COMPLETE',finished_at=? WHERE id=?",(wi.now(),attempt))
             # A process may have stopped after discovery. All its pending sources
             # now have receipts, so expose recovery rather than an eternal spinner.
             db.execute("UPDATE planner_refresh_attempts SET status='RECOVERED_BY_RETRY',finished_at=? WHERE status='PENDING' AND id<?",(wi.now(),attempt))
-        return {'status':'PROCESSED','attempt_id':attempt,'handlings':handlings}
+        return {'status':'PROCESSED','attempt_id':attempt,'handlings':handlings,'preparation':preparation}
     except (sqlite3.Error,OSError,ValueError,LookupError) as error:
         with store.connect(write=True,create=True) as db:
             db.execute("UPDATE planner_refresh_attempts SET status='FAILED_RETRYABLE',finished_at=?,error=? WHERE id=?",
@@ -372,6 +397,7 @@ def refresh(store):
 
 
 def status(store, week=None):
+    import preparation_events
     if week is not None:
         availability.week_bounds(week)
     with store.history() as db:
@@ -382,7 +408,7 @@ def status(store, week=None):
         return {'version':VERSION,'pending':db.execute('SELECT count(*) FROM planner_input_sources WHERE processed_at IS NULL').fetchone()[0],
                 'handlings':[{'id':r['id'],**json.loads(r['payload'])} for r in rows],
                 'attempts':[dict(r) for r in db.execute('SELECT * FROM planner_refresh_attempts ORDER BY id DESC LIMIT 20')],
-                'status':'TRACKING'}
+                'status':'TRACKING','preparation':preparation_events.receipts(db)}
 
 
 def source(store, identity):

@@ -533,3 +533,47 @@ keyboard consent, mobile/desktop widths and read-only history. The
 [ten-item P5 acceptance record](p5-acceptance.md) maps the normative fixtures and
 API contract. Final-head review and CI remain merge gates; actual athlete consent,
 personal scientific validity and recovery benefit remain unverified.
+
+## Taper, fueling and goal evidence — issue #25
+
+P6 freezes an explicit qualification policy and the last three eligible approved,
+substantially completed BUILD weeks before calculating the median and exact
+two/three-week reduction curve. Missing completion policy or reliable reference
+keeps review. Separate exact consent changes a target under TAPER; subsequent
+calendar handling protects that approved target. Existing P5 cached BUILD policy
+cannot overwrite the taper phase, and the normal P4/P5 continuation cannot erase
+its own pending taper. W4 retains 48,000 m after a three-to-two-day edit, or reports
+a conflict. The separate nominal marathon and explicitly linked race actual are
+excluded from training accounting while canonical totals and old replay remain.
+
+Optional planned fueling reuses #39 actual reports through exact week/session,
+prescription and actual-source links. Future reports are withheld and distinct
+report families remain uncertain; no current alias establishes historical identity.
+No nutritional doses, attendance or negative readiness scores are invented.
+The goal-evidence view retains the original 9,000-second goal and immutable
+explicit revisions. It separates PBs, estimates and factual workload; current
+forecasts remain FORECAST_UNAVAILABLE/EXPERIMENTAL and NOT_VALIDATED, with no odds.
+
+Unique due sources in #56 retain scheduled date and discovery time. A real
+15-second timer check consumed the Sunday goal checkpoint without new ingress,
+new plans or a refresh POST. Due-only/no-op handling, absent target weeks,
+rollback, retry and restart do not create duplicate consent or change the goal.
+Independent normal-HTTP checks on an existing synthetic 42-FIT/P5 database
+preserved 28 old decisions and replay; a separate explicit historical reference
+produced median 49,000 m and 36,800/29,400/24,500 m targets. Existing P5 race-week
+calendar/timer/restart handling retained 24,500 current/80,000 original metres.
+The [ten-item P6 acceptance record](p6-acceptance.md) maps normative fixtures,
+API/Chromium evidence and remaining limits. Final-head review and CI remain merge
+gates; athlete acceptance, personal prediction validity, nutritional research and
+causal coaching benefit remain unverified.
+
+Independent P6 review identified a later-week authority gap despite the first
+PR head's 1,002 passing CI tests. Calculation v2 now checks all proposed weeks'
+source authority and readiness, binds their current warning IDs to consent and
+shows selected/current weekly evidence. Public March 1/March 8 pain-correction
+regressions reject stale snapshots and require the current warning. A negative
+control reproduces the original stale approval. Explicit legacy calculation
+dispatch preserves genuine v1 replay; an isolated normal-HTTP upgrade preserved
+and replayed 68 saved decisions and the 24,500/80,000 m target distinction. Old
+pending v1 consent requires a fresh review, while successful old retries remain
+receipt-only. Corrected-commit review and CI are still merge gates.
