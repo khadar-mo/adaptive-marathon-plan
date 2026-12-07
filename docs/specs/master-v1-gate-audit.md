@@ -44,7 +44,7 @@ features; it does not establish compliance with the new granular gates.
 | P2 — Weekly progression | SOFTWARE_IMPLEMENTED | Exact versioned policy, frozen readiness/completion, concrete capacity/spacing and explicit policy grants; immutable target decisions | Final independent review/CI; real policy/dose acceptance and prospective validation remain separate | Merged P0/P1, #52/#53; activation awaits P4 |
 
 | P3 — Workout candidates | SOFTWARE_IMPLEMENTED | Frozen template choices, rational long-run ranking, dated L30, exact easy remainder and calibrated time accounting | Final independent review/CI; joint scheduling and real athlete/scientific validation remain separate | Merged P0/P1, templates and readiness; P2 is independent |
-| P4 — Flexible scheduling | NOT_STARTED | No availability or schedule model | Exact approved mileage preservation, feasible placement or explicit CONFLICT | Approved targets and P3 candidates |
+| P4 — Flexible scheduling | SOFTWARE_IMPLEMENTED | Exact integer allocation, real UTC windows, proved capacity bounds, candidate-specific activation and durable input-triggered reallocation | Final independent review/CI; athlete/scientific acceptance and global soft optimum remain separate | Merged P2/P3, #53/#56; P5 owns recovery/strength programming |
 | P5 — Recovery/S&C | NOT_STARTED | No feedback or S&C workflow | Structural adaptation, explicit mileage-reduction approval and separate S&C | P4 and contextual inputs |
 | P6 — Taper/fueling/forecast | NOT_STARTED | No forecasting implementation | Approved taper policy, data-only fueling stub, labelled experimental golden path | Earlier planning gates and validated input contracts |
 | P7 — Audit/outcomes | NOT_STARTED | Import audit exists, but no planning audit | Immutable approvals/revisions, validation and outcome tracking | Planning decisions and outcome data |
@@ -472,3 +472,24 @@ check against an existing synthetic FIT corpus, including score oracles,
 all-session exposure warnings, date moves and immutable replay. The
 [ten-item P3 acceptance report and scheduler contract](p3-acceptance.md) record
 API/UI checks and the remaining P4 placement/activation and scientific boundaries.
+
+## Exact-distance scheduling — issue #23
+
+P4 preserves the approved target and completed actuals while allocating the exact
+integer remainder. Protected quality work cannot absorb extra mileage. It reuses
+the fixed calendar checker, and additionally validates its own selected dates,
+fixed starts, daily starts and explicit running/quality/S&C spacing. A separate
+fastest-supported-pace bound uses the free UTC union once; unknown pace and bounded
+search failure cannot establish physical impossibility. Feasible incumbents survive
+unproved soft ranking. Weights and missing policy are explicit.
+
+Activation requires current material inputs, real feasibility and exact candidate
+consent for warnings or primary-objective loss. #56's normal durable background
+path records a fresh P3 evaluation before reallocation after material changes.
+Previous prescriptions, source evidence, approvals, exact policy strings and replay
+remain inspectable. Independent normal-HTTP W3 evidence matched 80,000 approved,
+28,001 completed, 51,999 remaining and a proven capacity ≤35,000. A separate
+five-to-three-day calendar edit retained all 80,000 metres through the real timer.
+The [ten-item P4 acceptance record](p4-acceptance.md) details API, Chromium,
+background ingress, retry and final CI/review gates. This is software evidence;
+actual athlete approval and physiological/coaching validity remain unverified.

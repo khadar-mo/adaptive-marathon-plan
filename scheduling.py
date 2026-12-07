@@ -320,8 +320,11 @@ def read(store,week,identity=None):
             row=db.execute("SELECT payload FROM scheduling_versions WHERE week=? AND id=?",(week,identity)).fetchone() if wi.table(db,"scheduling_versions") else None
             return json.loads(row[0]) if row else None
         record=current(db,week)
+        plan=planner.current(db,week)
         versions=[dict(r) for r in db.execute("SELECT id,revision,previous_id FROM scheduling_versions WHERE week=? ORDER BY revision DESC",(week,))] if record else []
-        return {"week":week,"current":record,"versions":versions,"plan":planner.current(db,week),"candidates":wc.current(db,week)}
+        matches=bool(record and plan and record["planner_revision_id"]==plan["version_id"])
+        return {"week":week,"current":record,"versions":versions,"plan":plan,"candidates":wc.current(db,week),
+                "current_plan_matches":matches,"effective_status":plan["status"] if plan else "DRAFT"}
 
 
 def replay(store,week,identity):

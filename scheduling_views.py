@@ -15,6 +15,10 @@ def page(week,state,record,historical=False):
           '<p>Keep the approved target exactly. Missing pace or unproved search remains visible. No schedule certifies medical safety.</p>')
     if record:
         r=record["result"]
+        if not historical and not state["current_plan_matches"]:
+            body+=(f'<p role="alert"><strong>This saved allocation no longer applies to the current plan.</strong> '
+                   f'Current state: {e(state["effective_status"])}. Review the changed inputs and workout choices before scheduling again. '
+                   f'<a href="/planner?week={week}">Inspect current accounting and conflict</a>.</p>')
         body+=(f'<section id="schedule-record" data-version="{record["version_id"]}"><h2>Saved allocation {record["revision"]}</h2>'
             f'<p><strong>{e(r["lifecycle_status"])}</strong> · {e(r["status"])} · {e(record["cause_code"])}</p>'
             '<dl class="totals">'+''.join(f'<div><dt>{name}</dt><dd>{amount(r[key])}</dd></div>' for name,key in

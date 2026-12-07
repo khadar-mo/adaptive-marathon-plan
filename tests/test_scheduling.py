@@ -46,19 +46,20 @@ async def setup(client,**seed_changes):
     return plan,candidate,templates
 
 
-async def test_w2_exact_public_allocation_and_replay(history):
+@pytest.mark.parametrize("target",[80000,80001])
+async def test_w2_exact_public_allocation_and_replay(history,target):
     async with server() as client:
-        plan,candidate,templates=await setup(client)
+        plan,candidate,templates=await setup(client,target=target)
         raw=request(plan,candidate)
         first=(await post(client,BASE+"/reallocate",raw))["record"]
         r=first["result"]
         assert r["status"]=="FEASIBLE",r
-        assert r["target_m"]==r["future_m"]==80000
-        assert sorted(s["distance_m"] for s in r["sessions"])==[25000,27000,28000]
+        assert r["target_m"]==r["future_m"]==target
+        assert sorted(s["distance_m"] for s in r["sessions"])==[25000+target-80000,27000,28000]
         assert next(s for s in r["sessions"] if s["role"]=="PRIMARY_QUALITY")["accounting"]["work_m"]==6000
         assert r["fixed_calendar_check"]["status"]=="FEASIBLE"
         saved=(await client.get(PLAN)).json()["current"]
-        assert saved["active_approved_m"]==80000 and saved["planned_remaining_m"]==80000
+        assert saved["active_approved_m"]==target and saved["planned_remaining_m"]==target
         assert saved["activation_status"]=="BLOCKED"
         assert (await post(client,BASE+"/reallocate",raw))["record"]==first
         assert (await client.get(BASE+"/versions/"+first["version_id"]+"/replay")).json()["status"]=="IDENTICAL"
@@ -284,3 +285,48 @@ async def test_unpublished_pain_cannot_be_bypassed_by_specific_consent(history):
         assert "H0_REVIEW_REQUIRED" in current["result"]["activation_blockers"]
         assert current["result"]["future_m"]==80000
         assert (await client.get(base+"/versions/"+first["version_id"])).json()==first
+
+
+async def test_primary_loss_exact_fallback_requires_its_specific_approval(history):
+    async with server() as client:
+        week,plan,candidate=await future_setup(client,target=60000)
+        base="/api/scheduling/weeks/"+week
+        cfg=config(strength_spacing_s="3600",fixed_starts={"long":week+"T09:00:00Z"},
+            strength_sessions=[{"id":"strength","kind":"NON_RUNNING","start_utc":week+"T12:00:00Z","end_utc":week+"T13:00:00Z"}])
+        first=(await post(client,base+"/reallocate",request(plan,candidate,config=cfg)))["record"]
+        assert first["result"]["future_m"]==60000
+        assert first["result"]["score"]["lost_primary_objectives"]==[1,0]
+        assert first["result"]["lifecycle_status"]=="PENDING_APPROVAL"
+        warning=next(w for w in first["result"]["warnings"] if w["code"]=="PRIMARY_OBJECTIVE_LOST")
+        raw={"request_id":"approve-primary-loss","expected_revision":first["planner_revision_id"],"expected_schedule":first["version_id"],
+            "candidate_id":first["result"]["candidate_id"],"actor":"Synthetic runner","reason":"Accept the exact fallback after review","confirm":True,
+            "warning_ids":[w["warning_id"] for w in first["result"]["warnings"] if w!=warning]}
+        assert (await client.post(base+"/approval",json=raw)).status_code==422
+        raw["warning_ids"].append(warning["warning_id"])
+        approved=(await post(client,base+"/approval",raw))["record"]
+        assert approved["result"]["lifecycle_status"]=="ACTIVE" and approved["result"]["target_m"]==60000
+
+
+async def test_scheduling_empty_invalid_requests_are_read_only(history,tmp_path):
+    async with server() as client:
+        assert (await client.get(BASE)).json()["current"] is None
+        assert (await client.get("/scheduling?week="+WEEK)).status_code==200
+        for raw in ({},[],{"config":{"weights":{"spike":-1}}}):
+            assert (await client.post(BASE+"/reallocate",json=raw)).status_code==422
+        assert (await client.post(BASE+"/reallocate",content=b'{"a":1,"a":2}')).status_code==422
+        assert (await client.post(BASE+"/reallocate",json={},headers={"Origin":"https://elsewhere.invalid"})).status_code==403
+    assert not (tmp_path/"runs.sqlite3").exists()
+
+
+async def test_generic_activation_cannot_reuse_allocation_consent(history):
+    async with server() as client:
+        week,plan,candidate=await future_setup(client)
+        base="/api/scheduling/weeks/"+week
+        saved=(await post(client,base+"/reallocate",request(plan,candidate)))["record"]
+        assert saved["result"]["lifecycle_status"]=="PENDING_APPROVAL"
+        requested=(await post(client,"/api/planner/weeks/"+week+"/events",{"action":"REQUEST_ACTIVATION","request_id":"generic-activation",
+            "expected_revision":saved["planner_revision_id"],"actor":"Synthetic runner","reason":"Generic activation is not candidate consent","confirm":True}))["record"]
+        assert requested["activation_status"]=="BLOCKED"
+        state=(await client.get(base)).json()
+        assert not state["current_plan_matches"]
+        assert "This saved allocation no longer applies" in (await client.get("/scheduling?week="+week)).text
