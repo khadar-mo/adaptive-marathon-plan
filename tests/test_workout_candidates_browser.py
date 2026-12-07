@@ -71,6 +71,11 @@ def test_candidate_review_keyboard_exact_edit_and_failures(tmp_path):
             form.get_by_label("Long Run choice",exact=True).select_option(alternative["option_id"])
             selected=save()
             assert [r["distance_m"] for r in selected["result"]["selected"]]==[28100,27000,24900]
+            easy=selected["result"]["alternatives"]["EASY"][0]
+            assert easy["distance_m"]==24900
+            form.get_by_label("Easy choice",exact=True).select_option(easy["option_id"])
+            selected=save()
+            assert next(o for o in selected["result"]["selected"] if o["role"]=="EASY")["option_id"]==easy["option_id"]
             form.get_by_label("Minimum long run (metres)",exact=True).fill("28001")
             save(422)
             assert page.request.get(base+BASE).json()["current"]==selected
@@ -98,3 +103,55 @@ def test_candidate_review_keyboard_exact_edit_and_failures(tmp_path):
             assert not errors
             assert failed==[422,409]
             assert all("Failed to load resource" in value and any(str(status) in value for status in (422,409)) for value in console)
+
+
+def test_unrelated_browser_edits_preserve_multiline_provenance_exactly(tmp_path):
+    objective = "\nSynthetic endurance\r\nobjective <frozen>\n"
+    name = "\nSynthetic\r\ncalibration"
+    source_ref = "\r\nfixture:source-A\r\nfixture:source-B\n"
+    original_note = "\r\nOriginal note\n"
+    with serve_database(tmp_path / "multiline.sqlite3") as port:
+        base = f"http://127.0.0.1:{port}"
+
+        async def source():
+            async with httpx.AsyncClient(base_url=base, timeout=30, trust_env=False) as client:
+                plan, choices, _, _ = await seed(client)
+                response = await client.post(BASE + "/proposals", json=submission(
+                    plan, choices, adaptation_objective=objective, note=original_note,
+                    intensity_model={"name": name, "source_ref": source_ref,
+                        "evidence_known_at": "2026-11-20T00:00:00Z",
+                        "mappings": [{"method": "fixture", "calibration": "fixture", "band": "easy", "research_band": "low"}]}))
+                assert response.status_code == 200, response.text
+                return plan, response.json()["record"]
+
+        plan, first = asyncio.run(source())
+        with sync_playwright() as driver, driver.chromium.launch(executable_path=chrome_executable()) as browser:
+            page = browser.new_page()
+            page.goto(base + "/workout-candidates?week=" + WEEK)
+
+            def save():
+                form = page.locator("#candidate-editor")
+                form.get_by_label("Decided by", exact=True).fill("Synthetic runner")
+                form.get_by_label("Decision reason", exact=True).fill("Review saved inputs")
+                with page.expect_response(base + BASE + "/proposals") as response:
+                    form.get_by_role("button", name="Prepare workout review", exact=True).press("Enter")
+                assert response.value.status == 200, response.value.text()
+                record = page.request.get(base + BASE).json()["current"]
+                expect(page.locator("#workout-candidate-record")).to_have_attribute("data-version", record["version_id"])
+                return record
+
+            # A new decision must retain even legal leading newlines and CRLF
+            # that HTML textarea parsing normalizes for display.
+            same = save()
+            assert same["submitted"]["adaptation_objective"] == objective
+            assert same["submitted"]["intensity_model"]["name"] == name
+            assert same["submitted"]["intensity_model"]["source_ref"] == source_ref
+            assert same["submitted"]["note"] == original_note
+            assert same["configuration"] == first["configuration"] and same["result"] == first["result"]
+            page.get_by_label("Review note", exact=True).fill("Only this note\nchanged")
+            edited = save()
+            assert edited["submitted"]["note"] == "Only this note\nchanged"
+            assert edited["configuration"] == first["configuration"] and edited["result"] == first["result"]
+            assert page.request.get(base + BASE + "/versions/" + first["version_id"]).json() == first
+            assert page.request.get(base + BASE + "/versions/" + first["version_id"] + "/replay").json()["status"] == "IDENTICAL"
+            assert page.request.get(base + PLAN).json()["current"] == plan

@@ -365,23 +365,31 @@ def calculate(facts, submission):
     rejected, considered = [], 0
     template_map = {t["version_id"]: t for t in facts["templates"]}
     scores = {}
+
+    def budget_exceeded():
+        return {"status": "REVIEW", "reasons": ["CANDIDATE_BUDGET_EXCEEDED"], "selected": [], "alternatives": {},
+                "enumeration": {"budget": event.candidate_budget, "exhaustive": False}, "target_m": target,
+                "remaining_m": remaining, "l30_by_date": histories, "recent_long_runs": recent,
+                "message": "Narrow the explicitly configured range or raise the engineering enumeration budget. No partial ranking is selected."}
+
     if target is not None and target > 0 and remaining is not None and remaining > 0:
         for chosen in event.templates:
             template = template_map[chosen.template_version_id]
+            if template["role"] == "EASY":
+                # Its original template dose is not the prescribed residual.
+                # Wait for the higher-priority choices before checking its fit.
+                continue
             if template["role"] == "LONG_RUN":
                 if not event.long_run:
                     continue
                 distances = range(event.long_run.minimum_m, event.long_run.maximum_m + 1, 100)
             else:
-                distances = [min(template["accounting"]["total_m"], remaining) if template["role"] == "EASY" else template["accounting"]["total_m"]]
+                distances = [template["accounting"]["total_m"]]
             for day in chosen.dates:
                 for distance in distances:
                     considered += 1
                     if considered > event.candidate_budget:
-                        return {"status": "REVIEW", "reasons": ["CANDIDATE_BUDGET_EXCEEDED"], "selected": [], "alternatives": {},
-                                "enumeration": {"budget": event.candidate_budget, "exhaustive": False}, "target_m": target,
-                                "remaining_m": remaining, "l30_by_date": histories, "recent_long_runs": recent,
-                                "message": "Narrow the explicitly configured range or raise the engineering enumeration budget. No partial ranking is selected."}
+                        return budget_exceeded()
                     item = option(facts, template, day, distance, histories)
                     if item is None:
                         rejected.append({"role":template["role"],"template_id":template["template_id"],
@@ -402,6 +410,26 @@ def calculate(facts, submission):
     conditional = {"status": "NOT_REQUESTED", "reasons": []}
     for role in ROLES:
         options = alternatives[role]
+        if role == "EASY" and remaining is not None and remaining > used:
+            residue = remaining - used
+            for chosen in event.templates:
+                template = template_map[chosen.template_version_id]
+                if template["role"] != "EASY":
+                    continue
+                for day in chosen.dates:
+                    considered += 1
+                    if considered > event.candidate_budget:
+                        return budget_exceeded()
+                    item = option(facts, template, day, residue, histories)
+                    if item is None:
+                        rejected.append({"role":"EASY","template_id":template["template_id"],
+                                         "date":day,"distance_m":residue,"reason":"TEMPLATE_DISTANCE_BOUNDS"})
+                    elif item["time_fit"]["status"] != "INDIVIDUAL_WINDOW_FIT":
+                        rejected.append({**item,"reason":item["time_fit"]["reason"]})
+                    else:
+                        item["allocation_reason"] = "Exact remaining metres in template-permitted easy volume; protected work unchanged."
+                        options.append(item)
+            options.sort(key=lambda r:(r["date"],r["template_id"],r["distance_m"],r["option_id"]))
         desired = event.choices.get(role)
         if desired and not any(o["option_id"] == desired for o in options):
             raise ValueError(f"The selected {role} alternative is unavailable under these exact inputs. Clear it or choose a current option.")
@@ -417,24 +445,12 @@ def calculate(facts, submission):
                            "explanation": "Long-run and primary-quality objectives take precedence. The second quality session is movable or replaceable with easy volume; scheduling must recheck its spacing."}
             if why:
                 continue
-        if candidate and role != "EASY":
+        if candidate:
             if used + candidate["distance_m"] > (remaining or 0):
                 reasons.append(role + "_DOES_NOT_FIT_REMAINING_TARGET")
                 continue
             selected.append(candidate)
             used += candidate["distance_m"]
-        elif role == "EASY" and remaining is not None and remaining > used:
-            residue = remaining - used
-            # Candidate generation does not invent slots or solve an allocation. Try
-            # one permitted exact easy residual; expose the unmet amount for P4.
-            order = ([candidate] if candidate else []) + [o for o in options if o is not candidate]
-            for base in order:
-                adjusted = option(facts, template_map[base["template_version_id"]], base["date"], residue, histories)
-                if adjusted and adjusted["time_fit"]["status"] == "INDIVIDUAL_WINDOW_FIT":
-                    adjusted["allocation_reason"] = "Exact remaining metres in template-permitted easy volume; protected work unchanged."
-                    selected.append(adjusted)
-                    used += residue
-                    break
     if remaining and not alternatives["LONG_RUN"]:
         reasons.append("LONG_RUN_UNAVAILABLE")
     if remaining and not alternatives["PRIMARY_QUALITY"]:

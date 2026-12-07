@@ -14,8 +14,16 @@ def compact(value):
     return format(Decimal(value), ".6g") if value is not None else "unknown"
 
 
-def text(label, name, value="", *, required=False):
-    return f'<label>{e(label)}<input aria-label="{e(label)}" name="{e(name)}" value="{e(value if value is not None else "")}" {"required" if required else ""}></label>'
+def text(label, name, value="", *, required=False, multiline=False):
+    value = value if value is not None else ""
+    attributes = f'aria-label="{e(label)}" name="{e(name)}" {"required" if required else ""}'
+    if multiline:
+        # HTML normalizes CRLF and strips a textarea's first newline. Keep the
+        # untouched API value separately and compensate for that first newline.
+        field = f'<textarea {attributes} data-exact-text="{e(json.dumps(value))}">\n{e(value)}</textarea>'
+    else:
+        field = f'<input {attributes} value="{e(value)}">'
+    return f'<label>{e(label)}{field}</label>'
 
 
 def select(label, name, choices, selected):
@@ -93,13 +101,21 @@ def explain(record):
 
 SCRIPT = r"""<script>
 const form = document.querySelector('#candidate-editor');
+if (form) for (const field of form.querySelectorAll('[data-exact-text]')) {
+ field.addEventListener('input', () => { field.dataset.edited='true'; });
+}
 if (form) form.addEventListener('submit', async event => {
  event.preventDefault();
  const status = form.querySelector('[role=status]'), data = new FormData(form), body = JSON.parse(form.dataset.event);
  const integer = name => { const value=data.get(name); if(!/^\d+$/.test(value||'') || !Number.isSafeInteger(Number(value))) throw Error('Enter whole numbers for '+name.replaceAll('_',' ')+'.'); return Number(value); };
+ const exactText = name => {
+  const field=form.elements.namedItem(name);
+  return field.dataset.exactText !== undefined && field.dataset.edited !== 'true' && field.value === field.defaultValue
+   ? JSON.parse(field.dataset.exactText) : data.get(name);
+ };
  try {
-  body.actor=data.get('actor'); body.reason=data.get('reason'); body.note=data.get('note');
-  body.phase=data.get('phase'); body.adaptation_objective=data.get('adaptation_objective') || null;
+  body.actor=data.get('actor'); body.reason=exactText('reason'); body.note=exactText('note');
+  body.phase=data.get('phase'); body.adaptation_objective=exactText('adaptation_objective') || null;
   body.readiness_policy_version=data.get('readiness_policy_version');
   body.second_quality_min_spacing_s=data.get('second_quality_min_spacing_s') || null;
   body.candidate_budget=integer('candidate_budget');
@@ -114,7 +130,7 @@ if (form) form.addEventListener('submit', async event => {
   }
   body.choices={}; for(const role of ['LONG_RUN','PRIMARY_QUALITY','SECOND_QUALITY','EASY']) if(data.get('choice_'+role)) body.choices[role]=data.get('choice_'+role);
   const mappings=[]; for(const row of form.querySelectorAll('[data-zone]')) if(row.querySelector('select').value) mappings.push({...JSON.parse(row.dataset.zone),research_band:row.querySelector('select').value});
-  body.intensity_model=data.has('configure_intensity') ? {name:data.get('intensity_name'),source_ref:data.get('intensity_source'),evidence_known_at:data.get('intensity_known'),mappings} : null;
+  body.intensity_model=data.has('configure_intensity') ? {name:exactText('intensity_name'),source_ref:exactText('intensity_source'),evidence_known_at:data.get('intensity_known'),mappings} : null;
   form.querySelector('button[type=submit]').disabled=true; status.textContent='Saving…';
   const response=await fetch(form.action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}), result=await response.json();
   if(!response.ok) throw Error(typeof result.detail==='string' ? result.detail : JSON.stringify(result.detail));
@@ -145,7 +161,7 @@ def page(week, state, record, template_rows, *, historical=False):
         body += f'<form id="candidate-editor" action="/api/workout-candidates/weeks/{week}/proposals" data-event="{e(json.dumps(event))}"><h2>Prepare or revise workout candidates</h2>'
         body += '<fieldset><legend>Phase and purpose</legend>'
         body += select("Preparation phase", "phase", [(key,key.replace("_"," ").title()) for key in ("UNKNOWN","BUILD","HOLD","PLANNED_EASIER","RECOVERY_REVIEW","TAPER")], s.get("phase","UNKNOWN"))
-        body += text("Primary adaptation objective", "adaptation_objective", s.get("adaptation_objective"))
+        body += text("Primary adaptation objective", "adaptation_objective", s.get("adaptation_objective"), multiline=True)
         body += text("Readiness interpretation policy", "readiness_policy_version", s.get("readiness_policy_version", "readiness-unconfigured-v1"), required=True)
         body += text("Second quality minimum spacing (seconds, optional)", "second_quality_min_spacing_s", s.get("second_quality_min_spacing_s")) + '</fieldset>'
         long = s.get("long_run") or {}
@@ -189,11 +205,11 @@ def page(week, state, record, template_rows, *, historical=False):
             zones[(method,calibration,band)]={"method":method,"calibration":calibration,"band":band}
         body += '<fieldset><legend>Calibrated research-zone mapping</legend><label><input type="checkbox" name="configure_intensity" '+('checked' if model else '')+'> Apply an explicit calibrated mapping</label><p>No automatic Garmin five-zone translation. Without this evidence, intensity remains unverified.</p>'
         for label,key,field in (("Calibration name","intensity_name","name"),("Calibration source","intensity_source","source_ref"),("Calibration first known (timestamp with offset)","intensity_known","evidence_known_at")):
-            body += text(label,key,model.get(field))
+            body += text(label,key,model.get(field),multiline=field in {"name","source_ref"})
         for key, zone in sorted(zones.items()):
             body += f'<div data-zone="{e(json.dumps(zone))}">'+select(" / ".join(key),"zone_band",[("","Unverified"),("low","Low"),("mid","Mid"),("high","High")],mapping.get(key,""))+'</div>'
-        body += '</fieldset><fieldset><legend>Save review</legend>' + text("Decided by","actor",required=True) + text("Decision reason","reason",required=True)
-        body += '<label>Review note<textarea name="note">'+e(s.get("note",""))+'</textarea></label><button type="submit">Prepare workout review</button><p role="status"></p></fieldset></form>'+SCRIPT
+        body += '</fieldset><fieldset><legend>Save review</legend>' + text("Decided by","actor",required=True) + text("Decision reason","reason",required=True,multiline=True)
+        body += text("Review note","note",s.get("note",""),multiline=True)+'<button type="submit">Prepare workout review</button><p role="status"></p></fieldset></form>'+SCRIPT
     body += '<h2>Saved history</h2><ul>'+''.join(f'<li><a href="/workout-candidates?week={week}&version={r["id"]}">Review {r["revision"]}</a> · <a href="/api/workout-candidates/weeks/{week}/versions/{r["id"]}/replay">Check frozen replay</a></li>' for r in state["versions"])+ '</ul>'
     body += '<style>textarea{display:block;box-sizing:border-box;max-width:100%;width:36rem;min-height:5rem;font:inherit} fieldset{margin:1rem 0} fieldset>p{flex-basis:100%}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}[data-template]{width:100%} [data-template] input[type=checkbox]{display:inline} article{border-top:1px solid #bccbc2;padding-top:.5rem}article table{min-width:36rem}article th,article td{white-space:nowrap}</style>'
     return views.page("Workout candidates",body)

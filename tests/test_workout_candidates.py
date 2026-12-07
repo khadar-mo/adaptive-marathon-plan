@@ -9,6 +9,9 @@ import time
 
 import pytest
 
+import availability
+import planner_refresh
+
 from demo_recordings import convert_datetime_to_timestamp
 from test_availability import available, submission as week_input, window
 from test_fit_import import upload
@@ -28,6 +31,15 @@ PLAN = f"/api/planner/weeks/{WEEK}"
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def controlled_refresh_timer(monkeypatch):
+    # These API cases choose when to process a newly imported source. Real
+    # Uvicorn/browser processes retain the production timer; the integration
+    # test below exercises the normal explicit processor endpoint.
+    run=planner_refresh.run
+    monkeypatch.setattr(planner_refresh,"run",lambda store:run(store,interval=3600))
 
 
 async def post(client, path, body):
@@ -361,7 +373,7 @@ async def test_time_conflict_preserves_target_and_zero_denominator_is_not_cleara
         import planner_snapshot
         import workout_candidates
         with client._transport.app.state.store.history() as db:
-            accepted=planner_snapshot.accepted(db,old["id"],"2026-12-07T00:00:00Z")
+            accepted=planner_snapshot.accepted(db,old["id"],availability.now())
         empty=workout_candidates.date_history(accepted,"2026-11-01")
         assert empty["status"]=="NOT_CALCULABLE" and empty["denominator_m"] is None
         assert workout_candidates.exposure(30000,empty)["ratio"] is None
@@ -479,3 +491,56 @@ async def test_automatic_input_refresh_invalidates_handoff_without_rewriting_can
         assert reviewed["plan_revision_id"]==current["version_id"]
         assert reviewed["source_versions"]["availability"]==current["source_versions"]["availability"]
         assert (await client.get(PLAN)).json()["current"]==current
+
+
+async def test_easy_residual_fits_short_window_even_when_original_template_does_not(history):
+    async with server() as client:
+        plan,choices,snapshot,_=await seed(client,target=60000)
+        first=(await post(client,BASE+"/proposals",submission(plan,choices)))["record"]
+        assert [o["distance_m"] for o in first["result"]["selected"]]==[28000,27000,5000]
+        calendar=(await client.get("/api/availability/"+WEEK)).json()["current"]
+        changed=week_input(WEEK,request_id="short-easy-window",expected_revision=calendar["version_id"])
+        for offset in (0,2,6):
+            day=changed["days"][offset]["date"]
+            available(changed,offset,[window(day+"T08:00",day+("T09:00" if offset==6 else "T12:00"))])
+        await post(client,"/api/availability/"+WEEK,changed)
+        revised=await refresh(client,plan,snapshot,"short-window-plan")
+        record=(await post(client,BASE+"/proposals",submission(revised,choices,request_id="short-window-candidate",expected_candidates=first["version_id"])))["record"]
+        result=record["result"]
+        assert result["selected_total_m"]==60000 and result["unallocated_m"]==0
+        easy=next(o for o in result["selected"] if o["role"]=="EASY")
+        assert easy["distance_m"]==5000 and Decimal(easy["accounting"]["duration_upper_s"])==1500
+        assert easy["date"]=="2026-11-29" and easy["time_fit"]["end_utc"]=="2026-11-29T08:25:00+00:00"
+        assert [o["option_id"] for o in result["alternatives"]["EASY"]]==[easy["option_id"]]
+        quality=next(o for o in result["selected"] if o["role"]=="PRIMARY_QUALITY")
+        assert quality["accounting"]["work_m"]==6000 and quality["distances_m"]["tempo"]==6000
+        assert (await client.get(PLAN)).json()["current"]==revised
+        assert (await client.get(BASE+"/versions/"+first["version_id"])).json()==first
+        assert (await client.get(BASE+"/versions/"+first["version_id"]+"/replay")).json()["status"]=="IDENTICAL"
+
+
+async def test_explicit_easy_date_never_silently_moves_when_residual_stops_fitting(history):
+    async with server() as client:
+        plan,choices,snapshot,_=await seed(client,target=100000)
+        choices[-1]["dates"]=["2026-11-25","2026-11-29"]
+        first=(await post(client,BASE+"/proposals",submission(plan,choices)))["record"]
+        sunday=next(o for o in first["result"]["alternatives"]["EASY"] if o["date"]=="2026-11-29")
+        calendar=(await client.get("/api/availability/"+WEEK)).json()["current"]
+        changed=week_input(WEEK,request_id="shorten-chosen-date",expected_revision=calendar["version_id"])
+        for offset in (0,2,6):
+            day=changed["days"][offset]["date"]
+            available(changed,offset,[window(day+"T08:00",day+("T11:00" if offset==6 else "T12:00"))])
+        await post(client,"/api/availability/"+WEEK,changed)
+        revised=await refresh(client,plan,snapshot,"easy-choice-plan")
+        raw={**submission(revised,choices,request_id="chosen-easy",expected_candidates=first["version_id"]),"choices":{"EASY":sunday["option_id"]}}
+        rejected=await client.post(BASE+"/proposals",json=raw)
+        assert rejected.status_code==422,{"status":rejected.status_code,"detail":rejected.json().get("detail")}
+        assert (await client.get(BASE)).json()["current"]==first
+        record=(await post(client,BASE+"/proposals",{**raw,"request_id":"clear-unavailable-easy","choices":{}}))["record"]
+        alternatives=record["result"]["alternatives"]["EASY"]
+        assert [(o["date"],o["distance_m"]) for o in alternatives]==[("2026-11-25",45000)]
+        chosen=(await post(client,BASE+"/proposals",{**raw,"request_id":"choose-available-easy","expected_candidates":record["version_id"],"choices":{"EASY":alternatives[0]["option_id"]}}))["record"]
+        selected=next(o for o in chosen["result"]["selected"] if o["role"]=="EASY")
+        assert selected["option_id"]==chosen["submitted"]["choices"]["EASY"]==alternatives[0]["option_id"]
+        assert chosen["result"]["selected_total_m"]==100000
+        assert (await client.get(PLAN)).json()["current"]==revised

@@ -57,8 +57,12 @@ M10–15 and W2. The source document SHA-256 is
    working backward through the original order. W2's 27,000 m quality-purpose
    session retains 6,000 m of work and 21,000 m of other running. Selection of a
    28,100 m long option changes the easy residual to 24,900 m without changing
-   the 80,000 m target or quality dose. Second quality needs an explicit spacing
-   policy, ordinary scoped readiness and a supported date; an alternative date
+   the 80,000 m target or quality dose. Easy alternatives are evaluated at that
+   exact residual after the higher-priority choices, rather than at the original
+   template dose: a 5 km remainder can use an adjustable 25 km template when
+   5 km fits the real window. An explicitly selected alternative that no longer
+   fits is rejected; its date is never silently replaced. Second quality needs
+   an explicit spacing policy, ordinary scoped readiness and a supported date; an alternative date
    is tried before omission. Joint placement remains P4's responsibility.
 
 7. **Intensity and labels.** All seven running categories are retained from
@@ -89,8 +93,12 @@ M10–15 and W2. The source document SHA-256 is
    and immutable retries/replays. Focused checks additionally cover missing
    evidence, later-known classification, London boundaries, budget exhaustion,
    overage, conditional quality, calibrated time, failed/stale writes and
-   actual Chromium save/alternate/precision/keyboard/mobile workflows. The
-   final PR records the exact test and independent review results.
+   actual Chromium save/alternate/precision/keyboard/mobile workflows. Unrelated
+   edits preserve accepted multiline objectives, calibration names/source
+   references and notes exactly, including leading newlines and CRLF, while
+   deliberate edits are retained. Browser tests wait for the specific saved
+   revision at the unchanged URL. The final PR records the exact test and
+   independent review results.
 
 10. **Acceptance boundary.** This is software conformance with explicit
     provisional inputs. Actual athlete dose approval, physiological usefulness,
