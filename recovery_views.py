@@ -20,7 +20,8 @@ def page(week,state,record,historical=False):
         body+=(f'<section id="recovery-record" data-version="{record["version_id"]}"><h2>Recovery review {record["revision"]}</h2>'
             f'<p><strong>{e(r["readiness_state"])}</strong> · {e(r["action"])} · {e(r["joint_status"])}</p>'
             f'<p>Target before: {amount(r["target_before_m"])}; retained target: {amount(r["target_after_m"])}. '
-            f'Reduction: {e(r["reduction_status"])}</p><p>{e(r["reason"])}</p>')
+            f'Reduction: {e(r["reduction_status"])}</p><p>{e(r["reason"])}</p>'
+            f'<p>Same-distance attempt: <strong>{e(r["attempt_outcome"])}</strong>. {e(r["attempt_explanation"])}</p>')
         if not historical and plan and plan['version_id']!=record['planner_revision_id']:
             body+='<p role="alert">The saved recovery review no longer matches the current plan. Apply the current inputs before deciding.</p>'
         if r['proposal']:body+=f'<p>Proposed lower target: <strong>{amount(r["proposal"]["options"][0]["target_m"])}</strong>. The current target has not changed.</p>'
@@ -43,7 +44,7 @@ def page(week,state,record,historical=False):
         for key,label in (('planned_strength','Planned strength sessions'),('observed_heavy_lower','Completed strength heaviness by record ID')):
             body+=text(label,key,json.dumps(config[key],ensure_ascii=False,indent=2),multiline=True)
         body+=detail('Planned strength entry example',{'session_id':'gym-1','name':'Runner-owned strength','duration_s':'3600','heavy_lower':'unknown','windows':[{'start_utc':week+'T12:00:00Z','end_utc':week+'T14:00:00Z'}],'completed_record_id':None,'exercises':[],'note':''})
-        body+='<p>To link a later completion, enter its context record ID in completed_record_id. Its actual interval replaces the planned reservation. Sets, exercises and loading are optional runner entries; this example is not a prescription.</p>'
+        body+='<p>To link a later completion, enter its context record ID in completed_record_id. A known actual interval must overlap this week and replaces the planned reservation; missing time retains review. Sets, exercises and loading are optional runner entries; this example is not a prescription.</p>'
         body+='<label><input type="checkbox" name="replace_workout_policy">Use the current workout choices as the response starting point</label>'
         body+=text('Recovery notes','note',metadata['note'],multiline=True)+text('Decided by','actor',required=True)+text('Decision reason','reason',required=True,multiline=True)
         body+='<button>Apply feedback at the current target</button><p role="status"></p></fieldset></form>'
@@ -74,5 +75,5 @@ raw=JSON.stringify(b);raw=raw.replace('"config":{','"config":{"planned_strength"
 }else{b.confirm=form.elements.confirm.checked;b.warning_ids=[...form.querySelectorAll('[name=warning]:checked')].map(x=>x.value);raw=JSON.stringify(b);}
 button.disabled=true;status.textContent='Saving…';const response=await fetch('/api/recovery/weeks/WEEK/'+(form.id==='recovery-editor'?'apply-feedback':'approval'),{method:'POST',headers:{'Content-Type':'application/json'},body:raw});const result=await response.json();if(!response.ok)throw Error(typeof result.detail==='string'?result.detail:JSON.stringify(result.detail));location.href='/recovery?week=WEEK';
 }catch(error){status.textContent=error.message;button.disabled=false;}});</script>'''.replace('WEEK',week)
-    css='<style>form,fieldset,section,details{min-width:0}input,textarea,select{max-width:100%;box-sizing:border-box}pre,li,p,dd{overflow-wrap:anywhere}pre{white-space:pre-wrap}fieldset{display:grid;gap:.65rem}label{display:grid;gap:.25rem}input[type=checkbox]{width:auto;justify-self:start}</style>'
+    css='<style>form,fieldset,section,details{min-width:0}input,textarea,select,button{max-width:100%;box-sizing:border-box}pre,li,p,dd{overflow-wrap:anywhere}pre{white-space:pre-wrap}fieldset{display:grid;grid-template-columns:minmax(0,1fr);gap:.65rem}label{display:grid;grid-template-columns:minmax(0,1fr);gap:.25rem}input[type=checkbox]{width:auto;justify-self:start}</style>'
     return views.page('Recovery and strength',css+body+('' if historical else script))

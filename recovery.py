@@ -119,21 +119,38 @@ def overlap(a,b):
     return wi.stamp(a["start_utc"])<wi.stamp(b["end_utc"]) and wi.stamp(b["start_utc"])<wi.stamp(a["end_utc"])
 
 
+def completion_timing(actual,week):
+    """A known completion must intersect this week; missing time is not proof."""
+    if not actual.get("observed_at") or actual.get("duration_s") is None:
+        return "UNKNOWN"
+    _,_,lower,upper=availability.week_bounds(week)
+    start=wi.stamp(actual["observed_at"])
+    try:
+        end=start+timedelta(microseconds=solver.ceil_microseconds(actual["duration_s"]))
+    except OverflowError:
+        return "UNKNOWN"
+    if end<=start or end<=lower or start>=upper:
+        raise ReviewRequired("A known completed strength interval must overlap the selected London week to complete its planned session.")
+    return "OVERLAPS_WEEK"
+
+
 def strength_inputs(db,week,config,facts,base_config):
     """Freeze observed classification, completion links and bounded real slots."""
     snapshot=fm_snapshots.get_row(db,facts["plan"]["snapshot_id"])
     records=fitness.unpack(snapshot["inputs"])["g5"]["context_records"]
     observed={r["record_id"]:r for r in records if r["kind"]=="strength"}
     classification={"strength-"+r["version_id"]:config["observed_heavy_lower"].get(key,"unknown") for key,r in observed.items()}
-    linked=[];pending=[]
+    linked=[];pending=[];unknown_completions=[]
     for s in config["planned_strength"]:
         link=s["completed_record_id"]
         if link:
             actual=observed.get(link)
             if not actual or actual["status"] not in ("completed","partial"):
                 raise ReviewRequired("A completion link requires a frozen completed or partial strength record in this snapshot.")
+            timing=completion_timing(actual,week)
+            if timing=="UNKNOWN":unknown_completions.append(actual["version_id"])
             classification["strength-"+actual["version_id"]]=config["observed_heavy_lower"].get(link,s["heavy_lower"])
-            linked.append({"planned_session_id":s["session_id"],"record_id":link,"version_id":actual["version_id"],"status":actual["status"]})
+            linked.append({"planned_session_id":s["session_id"],"record_id":link,"version_id":actual["version_id"],"status":actual["status"],"timing":timing})
         else: pending.append(s)
     first,last,lower,upper=availability.week_bounds(week)
     cutoff=wi.stamp(facts["calendar_query"]["earliest_start_utc"])
@@ -181,7 +198,7 @@ def strength_inputs(db,week,config,facts,base_config):
     relevant={s["id"] for s in facts["strength_intervals"]}
     relevant.update(s["id"] for case in cases for s in case["planned"])
     unknown=sorted(key for key in relevant if classification.get(key,"unknown")=="unknown")
-    return {"cases":cases,"classification":classification,"links":linked,"unknown_heavy":unknown,
+    return {"cases":cases,"classification":classification,"links":linked,"unknown_heavy":unknown,"unknown_completions":unknown_completions,
         "placement_search":{"nodes":nodes,"budget":config["placement_budget"],"exhausted":exhausted,"ranking":"NOT_PROVEN",
             "explanation":"Bounded concrete starts inside runner-declared strength windows; an unsuccessful search is not a global impossibility proof."},
         "unresolved":unresolved,"required_planned_ids":[s["session_id"] for s in pending]}
@@ -199,8 +216,8 @@ def calculate(inputs):
         score=result["score"]
         key=(result["status"]!="FEASIBLE",*(score["lost_primary_objectives"] if score else [1,1]),
              score["altered_quality_stimulus"] if score else 999,
-             wc.numeric(score["context"]["value"]) if score else Fraction(),
-             wc.numeric(score["disruption"]["value"]) if score else Fraction(),
+             Fraction(int(score["context"]["numerator"]),int(score["context"]["denominator"])) if score else Fraction(),
+             Fraction(int(score["disruption"]["numerator"]),int(score["disruption"]["denominator"])) if score else Fraction(),
              tuple((s["start_utc"],s["id"]) for s in case["planned"]),index)
         results.append((key,index,result))
     _,chosen,allocation=min(results,key=lambda r:r[0])
@@ -252,7 +269,7 @@ def prepare_in_db(db,week,raw,*,at=None,ingress_active=False,decision=None,opera
     if strength["unresolved"]:review.append("STRENGTH_PLACEMENT_UNRESOLVED")
     if strength["unknown_heavy"]:review.append("STRENGTH_HEAVINESS_UNKNOWN")
     if (facts["strength_intervals"] or config["planned_strength"]) and config["lambda_sc"] is None:review.append("STRENGTH_WEIGHT_UNCONFIGURED")
-    facts={**facts,"recovery_review":review}
+    facts={**facts,"recovery_review":review,"unknown_strength":sorted(set(facts["unknown_strength"]+strength["unknown_completions"]))}
     inputs={"schema_version":VERSION,"facts":facts,"config":config,"schedule_config":effective,"strength":strength,"readiness":state,"removed_quality_templates":removed}
     evaluation=calculate(inputs);index=evaluation["selected_index"];case=strength["cases"][index]
     selected_facts={**facts,"calendar":case["calendar"],"calendar_query":case["calendar_query"],"strength_intervals":[*facts["strength_intervals"],*case["planned"]]}

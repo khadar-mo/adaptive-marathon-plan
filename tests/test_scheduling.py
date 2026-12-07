@@ -159,10 +159,10 @@ async def test_exact_round_once_and_fixed_start_never_borrow_other_date(history)
         assert r["status"]!="FEASIBLE" or r["score"]["lost_primary_objectives"][0]==1
 
 
-async def future_setup(client,*,target=80000):
+async def future_setup(client,*,target=80000,weeks_ahead=1):
     plan,choices,snapshot,templates=await seed(client,target=target)
     today=datetime.now(timezone.utc).astimezone(schedule_solver.LONDON).date()
-    week=(today-timedelta(days=today.weekday())+timedelta(weeks=1)).isoformat()
+    week=(today-timedelta(days=today.weekday())+timedelta(weeks=weeks_ahead)).isoformat()
     doc=week_input(week,request_id="future-calendar")
     for i in (0,2,6):
         d=doc["days"][i]["date"]; available(doc,i,[window(d+"T08:00",d+"T12:00")])
