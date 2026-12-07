@@ -1,8 +1,9 @@
 """P4 transactional exact-distance scheduling, candidate consent and replay."""
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, time, timedelta, timezone
 import json
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import Field, field_serializer
 
@@ -90,6 +91,39 @@ def authority(db, week, facts, at, ingress_active=False):
     return progression.input_authority(db,week,event,at,selected,ingress_active)
 
 
+def strength_occupancy(records, week, spacing_s):
+    """Scope known intervals by elapsed UTC, never by the source's local date.
+
+    An unknown instant is an interval of possible starts, not an invented
+    measurement time. Unknown ends cannot prove a past session irrelevant.
+    """
+    _,_,lower,upper=availability.week_bounds(week)
+    margin=timedelta(seconds=max(86400,calendar_fit.whole_seconds(spacing_s or "0")))
+    strength,unknown=[],[]
+    for record in records:
+        if record["kind"]!="strength" or record["status"]=="not_completed": continue
+        seconds=calendar_fit.whole_seconds(record["duration_s"]) if record.get("duration_s") is not None else None
+        start=wi.stamp(record["observed_at"]) if record.get("observed_at") else None
+        if start is not None and seconds is not None:
+            try: end=start+timedelta(seconds=seconds)
+            except OverflowError:
+                unknown.append(record["version_id"])
+                continue
+            if start<end and end>lower-margin and start<upper+margin:
+                strength.append({"id":"strength-"+record["version_id"],"kind":"NON_RUNNING",
+                    "start_utc":start.isoformat(),"end_utc":end.isoformat()})
+            continue
+        local_day=datetime.combine(availability.calendar_day(record["local_date"]),time(),ZoneInfo(record["timezone"]))
+        possible_start=start or local_day.astimezone(timezone.utc)
+        try:
+            possible_end=((start or (local_day+timedelta(days=1)).astimezone(timezone.utc))+timedelta(seconds=seconds)) if seconds is not None else None
+        except OverflowError:
+            possible_end=None
+        if possible_start<upper+margin and (possible_end is None or possible_end>lower-margin):
+            unknown.append(record["version_id"])
+    return strength,unknown
+
+
 def collect(db, week, event, at, ingress_active=False):
     handoff=wc.handoff_in_db(db,week,event.candidates_version,event.expected_revision)
     inputs, candidate=handoff["inputs"],handoff["record"]
@@ -99,21 +133,7 @@ def collect(db, week, event, at, ingress_active=False):
         raise ValueError("Fixed starts must refer to a selected template ID.")
     snapshot=fm_snapshots.get_row(db,plan["snapshot_id"])
     records=fitness.unpack(snapshot["inputs"])["g5"]["context_records"]
-    first,last,lower,upper=availability.week_bounds(week)
-    strength,unknown=[],[]
-    for record in records:
-        if record["kind"] != "strength" or record["status"] == "not_completed":
-            continue
-        lookback=max(86400,calendar_fit.whole_seconds(event.config.strength_spacing_s or "0"))
-        if not first-timedelta(days=(lookback+86399)//86400) <= availability.calendar_day(record["local_date"]) < last:
-            continue
-        if not record.get("observed_at") or record.get("duration_s") is None:
-            unknown.append(record["version_id"])
-            continue
-        start=wi.stamp(record["observed_at"])
-        end=start+timedelta(seconds=calendar_fit.whole_seconds(record["duration_s"]))
-        if start<end:
-            strength.append({"id":"strength-"+record["version_id"],"kind":"NON_RUNNING","start_utc":start.isoformat(),"end_utc":end.isoformat()})
+    strength,unknown=strength_occupancy(records,week,event.config.strength_spacing_s)
     strength.extend(s.model_dump() for s in event.config.strength_sessions)
     occupied=[{"id":"actual-"+str(r["activity_id"]),"kind":"RUNNING","start_utc":r["start_utc"],"end_utc":r["end_utc"]} for r in plan["occupied_intervals"]]
     query=calendar_fit.Check(week=week, availability_version_id=plan["source_versions"]["availability"] or "0"*64,
@@ -140,7 +160,10 @@ def warnings_for(facts, result, candidate_id):
     if result["score"] and any(result["score"]["lost_primary_objectives"]):
         add("PRIMARY_OBJECTIVE_LOST","Exact volume requires dropping a long-run or principal-quality objective. This significant change needs this candidate's explicit approval.")
     if result["score"] and result["score"]["altered_quality_stimulus"]:
-        add("SECOND_QUALITY_ALTERED","The conditional second quality session is omitted; its work is not added to another workout.")
+        for change in result["score"]["quality_stimulus_changes"]:
+            add("QUALITY_STIMULUS_ALTERED",
+                f'{change["role"]} stimulus {change["reason"].lower()}: protected work {change["before_work_m"]:,} m → {change["after_work_m"]:,} m. '
+                'The saved work/recovery/intensity alternative requires approval of this exact allocation; easy-volume adjustment alone does not grant it.',change)
     before=[s for s in facts["plan"]["sessions"] if s["actual_activity_id"] is None]
     if before and len(result["sessions"]) < len(before):
         add("CONCENTRATION_REVIEW","The same remaining metres occupy fewer sessions than the previous allocation.")
@@ -260,6 +283,7 @@ def reallocate_week(store,week,raw):
 
 
 def approve(store,week,raw):
+    availability.week_bounds(week)
     event=Approve.model_validate(raw)
     with store.connect(create=True,write=True) as db:
         if wi.table(db,"scheduling_versions"):

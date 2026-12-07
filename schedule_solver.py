@@ -241,13 +241,55 @@ def score(sessions, facts, config, lost):
     context = (wc.numeric(weights["concentration"])*concentration+wc.numeric(weights["spike"])*spike
                +wc.numeric(weights["hard_adjacency"])*hard_adjacency+wc.numeric(weights["strength_adjacency"])*sc_adjacency)
     disruption = metres+wc.numeric(weights["moved"])*moved
-    altered = int(not any(s["role"] == "SECOND_QUALITY" for s in sessions) and any(s["role"]=="SECOND_QUALITY" for s in facts["candidate"]["result"]["selected"]))
+    changes = quality_changes(sessions, facts)
+    altered = len(changes)
     components = {"lost_primary_objectives": list(lost), "altered_quality_stimulus": altered,
+        "quality_stimulus_changes": changes,
         "concentration":wc.fraction_record(concentration),"spike":wc.fraction_record(spike),"hard_adjacency":hard_adjacency,
         "strength_adjacency":sc_adjacency,"context":wc.fraction_record(context),"distance_disruption_m":metres,
         "moved_sessions":moved,"disruption":wc.fraction_record(disruption),"omitted_unknown_history":omitted}
     tie = tuple((s["start_utc"], s["template_id"], s["distance_m"], s["session_id"]) for s in sessions)
     return (*lost, altered, context, disruption, tie), components
+
+
+def stimulus(template, distances):
+    """Compare protected work, recovery and intensity, independent of easy metres.
+
+    Template identity alone is not a dose difference, and an allowed warm-up or
+    cool-down extension is not extra hard work. Ordered work/recovery blocks,
+    their exact dose, stationary rests and sourced intensity remain significant.
+    """
+    return {"primary":template["primary"],"blocks":[{
+        **{key:block[key] for key in ("kind","protected","intensity","intensity_method","pace","zone","rest_after_s")},
+        "distance_m":distances[block["block_id"]] if block["protected"] or block["kind"] in ("WORK","ACTIVE_RECOVERY") else None
+    } for block in template["blocks"]]}
+
+
+def quality_changes(sessions, facts):
+    templates={t["version_id"]:t for t in facts["workouts"]["templates"]}
+    original={s["role"]:s for s in facts["candidate"]["result"]["selected"] if s["role"] in QUALITY}
+    chosen={s["role"]:s for s in sessions if s["role"] in QUALITY}
+    completed={ref.removeprefix("role:") for s in facts["plan"]["sessions"] if s["actual_activity_id"] is not None
+               for ref in s["source_refs"] if ref.startswith("role:")}
+    changes=[]
+    for role in ("LONG_RUN","PRIMARY_QUALITY","SECOND_QUALITY"):
+        if role in completed: continue
+        before,after=original.get(role),chosen.get(role)
+        if before is None and after is None: continue
+        # Losing a principal objective already has the higher-priority loss term.
+        if after is None and role in ("LONG_RUN","PRIMARY_QUALITY"): continue
+        old=stimulus(templates[before["template_version_id"]],before["distances_m"]) if before else None
+        new=stimulus(templates[after["template_version_id"]],after["distances_m"]) if after else None
+        # A purely easy long-run alternative does not introduce quality work.
+        if role=="LONG_RUN" and before is None and after["accounting"]["work_m"]==0: continue
+        if old==new: continue
+        changes.append({"role":role,"reason":"OMITTED" if after is None else "ADDED" if before is None else "CHANGED",
+            "before_template_version":before["template_version_id"] if before else None,
+            "after_template_version":after["template_version_id"] if after else None,
+            "before_work_m":before["accounting"]["work_m"] if before else 0,
+            "after_work_m":after["accounting"]["work_m"] if after else 0,
+            "before_stimulus_hash":availability.digest(old),"after_stimulus_hash":availability.digest(new)})
+    return changes
 
 
 def solve(facts, config):
@@ -274,6 +316,10 @@ def solve(facts, config):
         result.update(status="IMPOSSIBLE",reasons=["UTC_UNION_CAPACITY_BOUND"])
         result["search"]["feasibility_proof"]="PROVEN_UPPER_BOUND"
         return result
+    if config["search_budget"]==0:
+        result["reasons"]=["SEARCH_BUDGET"]
+        result["search"].update(exhausted=True,explanation="The configured search budget is zero; no options or allocations were enumerated.")
+        return result
     options=make_options(facts,config)
     free=[(wi.stamp(w["start_utc"]),wi.stamp(w["end_utc"])) for w in facts["calendar"].get("free_intervals",[])]
     max_starts=sum(d["remaining_starts"] or 0 for d in facts["calendar"].get("start_day_limits",[]))
@@ -293,6 +339,9 @@ def solve(facts, config):
             longs=[None] if lost_long or "LONG_RUN" in completed_roles else options["LONG_RUN"]
             qualities=[None] if lost_quality or "PRIMARY_QUALITY" in completed_roles else options["PRIMARY_QUALITY"]
             for long,quality,second in product(longs,qualities,[*options["SECOND_QUALITY"],None]):
+                # Rejected cores still consume structural work, including when
+                # too few starts make the following easy-count range empty.
+                if not spend(): return
                 core=[s for s in (long,quality,second) if s]
                 for count in range(min(max_starts-len(core),config["maximum_easy_sessions"])+1):
                     for easy in combinations_with_replacement(options["EASY"],count):
