@@ -107,7 +107,8 @@ def page(week, state, record, snapshots, *, historical=False, saved=None, input_
     body += inspect(record) if record else '<p>No planner revision for this week. Choose a saved FitnessSnapshot to inspect its completed runs.</p>'
     if not historical:
         body += input_handling
-    if historical:
+    body += f'<p><a href="/audit?week={week}">Audit and outcomes</a></p>'
+    if historical or record and record["status"] == "COMPLETED":
         body += f'<p>Historical revision; retained unchanged. <a href="/planner?week={week}">Open current week</a>.</p>'
     else:
         chosen = record["snapshot_id"] if record else snapshots[0]["id"] if snapshots else None

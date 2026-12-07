@@ -52,6 +52,7 @@ from scheduling_web import router as scheduling_router
 from recovery_web import router as recovery_router
 from preparation_web import router as preparation_router
 from calendar_fit_web import router as calendar_fit_router
+from audit_web import router as audit_router
 
 
 @asynccontextmanager
@@ -104,6 +105,7 @@ app.include_router(scheduling_router)
 app.include_router(recovery_router)
 app.include_router(preparation_router)
 app.include_router(calendar_fit_router)
+app.include_router(audit_router)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 effort_api.register(app)
 estimator_api.register(app)

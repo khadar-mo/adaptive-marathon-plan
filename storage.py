@@ -15,6 +15,7 @@ import threading
 import time
 
 import activity_sensors
+import audit_provenance
 import availability
 import canonical
 import efforts
@@ -283,7 +284,10 @@ class Store:
                         AND NOT EXISTS (SELECT 1 FROM garmin_original_versions v WHERE v.original_sha=s.sha256)""")
                 if create:
                     source_receipts.initialize(db)
+                computation = audit_provenance.begin(db) if write else None
                 yield db
+                if write:
+                    audit_provenance.finish(db, computation)
 
     @contextmanager
     def history(self):
