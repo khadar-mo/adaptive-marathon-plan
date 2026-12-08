@@ -4,12 +4,15 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 import forecast_validation as validation
+from prospective_evidence import audited_ledger
+from personal_forecast_web import router as personal_router
 import validation_refresh
 import validation_views
 import fm_snapshots as snapshots
 from fitness_web import call
 
 router = APIRouter()
+router.include_router(personal_router)
 
 
 class SnapshotRequest(BaseModel):
@@ -102,7 +105,7 @@ def ledger(request: Request):
 
 @router.get("/api/validation/backtest")
 def backtest(request: Request):
-    return validation.backtest_estimators(validation.list_ledger(request.app.state.store))
+    return validation.backtest_estimators(audited_ledger(validation.list_ledger(request.app.state.store)))
 
 
 @router.post("/api/validation/predictions")

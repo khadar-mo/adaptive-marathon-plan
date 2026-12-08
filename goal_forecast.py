@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 import availability
 import fitness
 import fm_snapshots
+import personal_forecast
 import runner_settings
 import workload_inputs as wi
 
@@ -24,9 +25,6 @@ def gap_seconds(target, prediction):
 def calculate(goal, snapshot, prediction=None):
     state = snapshot["fitness"] if snapshot else None
     validation = snapshot["validation"] if snapshot else {}
-    # There is currently no writer that supplies this personally evaluated
-    # predictor contract. G6 outcomes marked QUALIFIED and low backtest errors
-    # are deliberately not accepted as a substitute.
     qualification = (prediction or {}).get("predictor_qualification") or {}
     interval = (prediction or {}).get("prediction_interval") or {}
     try:
@@ -34,7 +32,11 @@ def calculate(goal, snapshot, prediction=None):
         usable_interval = all(v.is_finite() for v in (lower, point, upper)) and 0 < lower <= point <= upper
     except (InvalidOperation, ValueError, TypeError):
         usable_interval = False
-    qualified = bool(prediction and validation.get("personal_prediction") == "VALIDATED"
+    scoped_receipt = bool(prediction and qualification.get("evaluation_version") == "prospective-absolute-residual-v1"
+                          and qualification.get("snapshot_id") == prediction.get("snapshot_id")
+                          and qualification.get("goal_version") == goal["version_id"]
+                          and qualification.get("calibration_id") and qualification.get("protocol_id"))
+    qualified = bool(prediction and (scoped_receipt or validation.get("personal_prediction") == "VALIDATED")
                      and prediction.get("personal_validity") == "VALIDATED"
                      and qualification.get("status") == "PERSONALLY_EVALUATED"
                      and qualification.get("validation_record_id")
@@ -56,7 +58,7 @@ def calculate(goal, snapshot, prediction=None):
             "limitations": "Observed bests, current estimates and prescribed mileage are separate evidence. Mileage does not establish marathon capability or odds of success."}
 
 
-def in_db(db, *, snapshot_id=None, goal_version=None, at=None):
+def in_db(db, *, snapshot_id=None, goal_version=None, at=None, check_installed=True):
     at = wi.utc(at or availability.now())
     if wi.stamp(at) > wi.stamp(availability.now()):
         raise ValueError("A historical goal-evidence cutoff cannot be in the future.")
@@ -64,6 +66,7 @@ def in_db(db, *, snapshot_id=None, goal_version=None, at=None):
     if goal is None:
         raise KeyError("Goal revision not found at this cutoff.")
     row = None
+    snapshot_id = snapshot_id or personal_forecast.goal_snapshot(db, goal, at)
     if snapshot_id:
         row = fm_snapshots.get_row(db, snapshot_id)
         if wi.stamp(row["created_at"]) > wi.stamp(at) or wi.stamp(row["knowledge_cutoff"]) > wi.stamp(at):
@@ -74,7 +77,12 @@ def in_db(db, *, snapshot_id=None, goal_version=None, at=None):
     prediction = None
     if row and wi.table(db, "fm_predictions"):
         values = [fitness.unpack(r[0]) for r in db.execute("SELECT payload FROM fm_predictions WHERE created_at<=? ORDER BY created_at DESC,rowid DESC", (at,))]
-        prediction = next((p for p in values if p["snapshot_id"] == row["id"] and Decimal(p["distance_m"]) == Decimal(42195)), None)
+        prediction = next((p for p in values if p["snapshot_id"] == row["id"] and p["kind"] == "PROSPECTIVE"
+            and Decimal(p["distance_m"]) == Decimal(42195)
+            and wi.stamp(p["scheduled_start"]).astimezone(ZoneInfo(goal["timezone"])).date().isoformat() == goal["race_local_date"]), None)
+    if row:
+        projection = personal_forecast.for_goal(db, goal, row["id"], at, check_installed=check_installed)
+        prediction = projection or prediction
     result = calculate(goal, snapshot, prediction)
     result.update(snapshot=fm_snapshots.header(row) if row else None, viewed_at=at,
                   review={"local_date": goal["review_date"], "timezone": goal["timezone"],
@@ -85,4 +93,4 @@ def in_db(db, *, snapshot_id=None, goal_version=None, at=None):
 
 def read(store, **options):
     with store.history() as db:
-        return in_db(db, **options)
+        return in_db(db, check_installed=not options.get("at"), **options)
