@@ -32,13 +32,14 @@ def parameters(from_week=None, to_week=None, as_of=None):
     return first, last, cutoff
 
 
-def rate(numerator, denominator, basis, *, unknown=0):
+def rate(numerator, denominator, basis, *, unknown=0, eligible=None):
     with localcontext() as ctx:
         ctx.prec = 28
         percent = str((Decimal(numerator) * 100 / denominator).quantize(Decimal(".01"))) if denominator else None
     return {"numerator": numerator, "denominator": denominator, "percent": percent,
             "denominator_basis": basis, "unknown": unknown,
-            "status": "OBSERVED" if denominator else "NO_ELIGIBLE_OBSERVATIONS"}
+            **({"eligible_observations": eligible} if eligible is not None else {}),
+            "status": "OBSERVED" if denominator else "ZERO_DENOMINATOR" if eligible else "NO_ELIGIBLE_OBSERVATIONS"}
 
 
 def payload(row):
@@ -67,8 +68,9 @@ def audit_link(week, revision):
 
 
 def prescription_key(plan):
-    fields = ("category", "purpose", "distance_m", "start", "end", "segments", "intensity_method", "tags")
-    return sorted(wi.encoded({k: s.get(k) for k in fields}) for s in plan["sessions"])
+    fields = ("category", "purpose", "distance_m", "segments", "intensity_method", "tags")
+    return sorted(wi.encoded({**{k: s.get(k) for k in fields},
+        "start": (s.get("start") or {}).get("utc"), "end": (s.get("end") or {}).get("utc")}) for s in plan["sessions"])
 
 
 def chronology(closeout):
@@ -129,6 +131,8 @@ def week_summary(week, history, closeouts, cutoff):
             changes.append({"event_id": plan["event_id"], "plan_revision": plan["version_id"],
                 "recorded_at": plan["created_at"], "target_changed": distance_change,
                 "session_prescription_changed": session_change, "cause": plan["cause_code"],
+                "lifecycle_status": plan["status"], "activation_status": plan["activation_status"],
+                "decision": plan["decision"],
                 "source_url": audit_link(week, plan["version_id"])})
         prior_target = target
         if sessions or prior_sessions is not None:
@@ -206,6 +210,99 @@ def mechanical(history, schedules, recoveries, tapers, weeks):
     return list(candidates.values()), list(acknowledgements.values()), list(flagged.values()), assessed, unassessed - assessed
 
 
+def rearrangements(history):
+    """Follow actual P0 revision ancestry, without matching reused local IDs."""
+    versions = {s['version_id']: s for plans in history.values() for p in plans for s in p['sessions']}
+    assessed, unknown, moved, changes = set(), set(), set(), []
+    seen = set()
+    for week, plans in history.items():
+        for plan in plans:
+            if plan['status'] == 'COMPLETED' or plan['active_approved_m'] is None:
+                continue
+            for session in plan['sessions']:
+                if session['version_id'] in seen:
+                    continue
+                seen.add(session['version_id'])
+                parent = versions.get(session.get('previous_version_id'))
+                anchor, chain = session, set()
+                while anchor.get('previous_version_id') in versions and anchor['version_id'] not in chain:
+                    chain.add(anchor['version_id'])
+                    anchor = versions[anchor['previous_version_id']]
+                identity = (week, anchor['version_id'])
+                if timing(session) and not anchor.get('previous_version_id'):
+                    assessed.add(identity)
+                else:
+                    unknown.add(identity)
+                if parent and timing(parent) and timing(session):
+                    before = wi.stamp(timing(parent)).astimezone(ZONE).date().isoformat()
+                    after = wi.stamp(timing(session)).astimezone(ZONE).date().isoformat()
+                    if before != after:
+                        moved.add(identity)
+                        changes.append({'week': week, 'session_lineage': identity[1], 'from_date': before, 'to_date': after,
+                            'previous_session_version': parent['version_id'], 'session_version': session['version_id'],
+                            'recorded_at': plan['created_at'], 'activation_status': plan['activation_status'],
+                            'source_url': audit_link(week, plan['version_id'])})
+    return {'rate': rate(len(moved & assessed), len(assessed),
+        'Stored session lineages with a dated prescription and complete ancestry; counts date changes once per lineage, including proposals. Activation state is retained in each source.',
+        unknown=len(unknown - assessed)), 'changes': changes}
+
+
+def outcome_strata(weeks):
+    result = []
+    for kind in sorted({w['chronology'] for w in weeks}):
+        group = [w for w in weeks if w['chronology'] == kind]
+        paired = [w for w in group if not w['exclusions'] and w['approved_m'] is not None]
+        sessions = [s for w in group if w['closeout_id'] for s in w['sessions']]
+        reported = [s for s in sessions if s['outcome'] != 'UNREPORTED']
+        result.append({'chronology': kind, 'weeks': len(group), 'closed_weeks': sum(bool(w['closeout_id']) for w in group),
+            'distance_adherence': rate(sum(w['completed_m'] for w in paired), sum(w['approved_m'] for w in paired),
+                'Approved metres in closed, authoritative, non-overlapping weeks in this chronology only.', unknown=len(group) - len(paired), eligible=len(paired)),
+            'session_outcomes': {key: sum(s['outcome'] == key for s in sessions) for key in ('COMPLETED', 'SHORTENED', 'MISSED', 'UNREPORTED')},
+            'explicitly_missed': rate(sum(s['outcome'] == 'MISSED' for s in reported), len(reported),
+                'Reported closed session outcomes in this chronology only.', unknown=len(sessions) - len(reported))})
+    return result
+
+
+def target_decisions(history):
+    decisions, seen = [], set()
+    for week, plans in history.items():
+        for plan in plans:
+            proposal = plan.get('proposal') or {}
+            parameters = proposal.get('policy_parameters') or {}
+            manual = parameters.get('option_provenance', {}).get('manual', {})
+            for approval in plan.get('approvals', []):
+                key = approval['approval_id']
+                if key in seen:
+                    continue
+                seen.add(key)
+                matched = proposal.get('candidate_id') == approval['candidate_id']
+                source = manual if matched and manual.get('source') == 'RUNNER_ENTRY' else None
+                manual_reason = parameters.get('manual_target_reason') if matched else None
+                replacement = matched and proposal.get('cause_code') == 'USER_EDIT' and proposal.get('previous_approved_m') is not None
+                if approval['action'] != 'APPROVE_TARGET':
+                    kind = 'STANDING_POLICY_APPLICATION'
+                elif approval['option_id'] == 'manual' and (source or manual_reason):
+                    kind = 'RUNNER_ENTERED_ALTERNATIVE'
+                elif replacement and approval['approved_m'] != proposal['previous_approved_m']:
+                    kind = 'EXPLICIT_TARGET_REPLACEMENT'
+                else:
+                    kind = 'TARGET_SELECTION'
+                decisions.append({'week': week, 'kind': kind, 'committed': True, 'approval': approval,
+                    'options': proposal.get('options') if matched else None,
+                    'previous_approved_m': proposal.get('previous_approved_m') if matched else None,
+                    'manual_entry': source, 'manual_target_reason': manual_reason,
+                    'source_url': audit_link(week, plan['version_id'])})
+            rejection = proposal.get('rejection')
+            if rejection and rejection['rejection_id'] not in seen:
+                seen.add(rejection['rejection_id'])
+                decisions.append({'week': week, 'kind': 'TARGET_REJECTED', 'committed': False,
+                    'decision': rejection, 'options': proposal['options'], 'source_url': audit_link(week, plan['version_id'])})
+    explicit = [r for r in decisions if r['committed'] and r['kind'] != 'STANDING_POLICY_APPLICATION']
+    overrides = [r for r in explicit if r['kind'] in ('RUNNER_ENTERED_ALTERNATIVE', 'EXPLICIT_TARGET_REPLACEMENT')]
+    return {'decisions': decisions, 'rate': rate(len(overrides), len(explicit),
+        'Distinct committed explicit target approvals: documented runner-entered alternatives or USER_EDIT replacements of a prior target. Rejections, standing policy applications and warning acknowledgements are separate; no safety or clinical intent is inferred.')}
+
+
 def report(store, *, from_week=None, to_week=None, as_of=None):
     first, last, cutoff = parameters(from_week, to_week, as_of)
     week_ids = [(first + timedelta(weeks=i)).isoformat() for i in range((last - first).days // 7 + 1)]
@@ -219,6 +316,8 @@ def report(store, *, from_week=None, to_week=None, as_of=None):
         schedules = records(db, "scheduling_versions", cutoff)
         candidates, acknowledgements, flagged, assessed, unassessed = mechanical(history, schedules,
             records(db, "recovery_versions", cutoff), records(db, "taper_versions", cutoff), week_ids)
+        rearranged = rearrangements(history)
+        targets = target_decisions(history)
         transactions, missing_timing = {}, 0
         for plan in (p for values in history.values() for p in values):
             value = audit_provenance.read(db, "planner_revisions", plan["version_id"])
@@ -266,8 +365,8 @@ def report(store, *, from_week=None, to_week=None, as_of=None):
     metrics = {
         "closed_weeks": rate(len(closed), len(ended), "Approved weeks ended by the cutoff; an unreported week is not missed."),
         "distance_adherence": rate(sum(w["completed_m"] for w in paired), sum(w["approved_m"] for w in paired),
-            "Approved metres in explicitly closed weeks with authoritative actual totals and no cross-week identity overlap.", unknown=len(weeks) - len(paired)),
-        "changed_weeks": rate(sum(bool(w["changes"]) for w in eligible), len(eligible), "Weeks with an approved target; initial publication and closeout corrections are not changes."),
+            "Approved metres in explicitly closed weeks with authoritative actual totals and no cross-week identity overlap.", unknown=len(weeks) - len(paired), eligible=len(paired)),
+        "changed_weeks": rate(sum(bool(w["changes"]) for w in eligible), len(eligible), "Weeks with an approved target and a recorded target/session prescription change, including proposed session allocations. Initial publication and closeout corrections are not changes; source activation state is retained."),
         "warning_acknowledgement_weeks": rate(len({a["week"] for a in acknowledgements} & approved_weeks), len(eligible), "Approved weeks; only deliberate recorded warning decisions count, not passive views or ordinary approval."),
         "meaningful_conflicts": rate(sum(c["status"] in ("CONFLICT", "IMPOSSIBLE") for c in declared), len(declared),
             "Distinct assessed scheduling candidates; unscheduled P0 CONFLICT and uncertain feasibility are excluded.", unknown=len(candidates) - len(declared)),
@@ -275,6 +374,8 @@ def report(store, *, from_week=None, to_week=None, as_of=None):
         "flagged_sessions": rate(sum((s["week"], s["session_lineage"]) in assessed for s in flagged), len(assessed), "Distinct week + stored session ancestry with calculable preceding-session history; repeat approvals and revisions of the same session count once. Flags without established ancestry remain in the evidence list, outside the rate.", unknown=len(unassessed)),
         "explicitly_missed": rate(sum(s["outcome"] == "MISSED" for s in reported), len(reported), "Reported session outcomes in closed weeks; unreported sessions are excluded.", unknown=len(sessions) - len(reported)),
         "different_date_completion": rate(len(moved), len(scheduled_links), "Linked completed/shortened sessions with an exact prescribed start; compares London dates, not within-day lateness.", unknown=sum(bool(s["actual"]) and not timing(s["prescription"]) for s in reported)),
+        "rearranged_sessions": rearranged['rate'],
+        "committed_target_overrides": targets['rate'],
     }
     for selected_role in ("LONG_RUN", "PRIMARY_QUALITY"):
         selected = [s for s in reported if role(s["prescription"]) == selected_role]
@@ -284,6 +385,8 @@ def report(store, *, from_week=None, to_week=None, as_of=None):
     result = {"schema_version": VERSION, "from_week": first.isoformat(), "to_week": last.isoformat(), "knowledge_as_of": cutoff,
         "metrics": metrics, "weeks": weeks, "candidate_observations": candidates, "warning_decisions": acknowledgements,
         "flagged_sessions": flagged, "session_role_unknown": sum(role(s["prescription"]) == "UNKNOWN" for s in sessions),
+        "rearrangements": rearranged['changes'], "outcome_strata": outcome_strata(weeks),
+        "target_decisions": targets['decisions'],
         "chronology": {kind: sum(w["chronology"] == kind for w in weeks) for kind in sorted({w["chronology"] for w in weeks})},
         "computation": {"observed_transactions": len(durations), "minimum_ns": min(durations) if durations else None,
             "maximum_ns": max(durations) if durations else None, "median_ns": str(median_ns) if median_ns is not None else None,
@@ -324,7 +427,8 @@ def observations(db, weeks, cutoff, first, last):
     excluded = []
     for order, exclusion, header in retractions:
         for key, (actual, _, selected_order) in list(selected.items()):
-            if exclusion["activity_id"] in actual["identity"]["member_ids"] and order > selected_order:
+            if (exclusion["activity_id"] in actual["identity"]["member_ids"] and order > selected_order
+                    and wi.stamp(header['event_cutoff']) >= wi.stamp(actual['end_utc'])):
                 del selected[key]
                 excluded.append({"activity_id": exclusion["activity_id"], "reason": "LATER_SNAPSHOT_EXCLUDES_PREVIOUS_ACTUAL",
                     "evidence": exclusion, "source_url": f"/api/snapshots/{header['id']}/planner"})
@@ -353,7 +457,7 @@ def observations(db, weeks, cutoff, first, last):
         benchmarks.append({"workout_identity": key, "activity_id": actual["activity_id"], "observed_at": actual["end_utc"],
             "known_at": header["created_at"], "snapshot_id": snapshot_id, "observation_id": observation["id"],
             "canonical_version_id": actual["canonical_version_id"], "source_version_id": actual["source_version_id"],
-            "distance_m": str(Decimal(compact["distance_m"]).normalize()), "elapsed_seconds": compact["elapsed_coordinate_s"],
+            "distance_m": exact_text(Fraction(compact["distance_m"])), "elapsed_seconds": compact["elapsed_coordinate_s"],
             "category": provenance["category"], "protocol": provenance.get("protocol"),
             "rest_state": declaration.get("rest_state", "UNKNOWN"), "control_state": declaration.get("control_state", "UNKNOWN"),
             "qualification": qualification, "snapshot_kind": header["kind"],
@@ -364,7 +468,7 @@ def observations(db, weeks, cutoff, first, last):
             primary = window["primary"]
             fitness_rows.append({"week": week, "observed_at": header["event_cutoff"], "known_at": header["created_at"],
                 "snapshot_id": header["id"], "snapshot_kind": header["kind"], "config_version": state["config_version"],
-                "model_code": state["lineage"]["upstream"]["g4"], "window_days": window["days"],
+                "model_code": state["lineage"]["upstream"]["g4"], "fitness_code": state["code_sha256"], "window_days": window["days"],
                 "cs_mps": str(primary["cs_mps"]) if primary.get("cs_mps") is not None else None,
                 "status": primary["status"], "flags": primary["flags"], "personal_validity": "NOT_VALIDATED",
                 "source_url": f"/api/snapshots/{header['id']}"})
@@ -377,7 +481,7 @@ def observations(db, weeks, cutoff, first, last):
         week = value.get("week") if value["kind"] == "preweek" else week_of(selected[identity][0]["start_utc"]) if identity else None
         if week is None or not first <= week <= last:
             continue
-        if identity:
+        if identity and not value.get('missing_reason'):
             reported_workouts.add(identity)
         source_url = f"/api/context/records/{value['record_id']}?as_of={cutoff.replace('+', '%2B')}"
         reports.append({"week": week, "record_id": value["record_id"], "version_id": value["version_id"],
@@ -388,9 +492,23 @@ def observations(db, weeks, cutoff, first, last):
             rating = value.get("ratings", {}).get(metric)
             if rating:
                 subjective.append({"week": week, "record_id": value["record_id"], "version_id": value["version_id"],
+                    "workout_identity": identity,
                     "kind": value["kind"], "source": value["source"], "metric": metric, "scale_version": rating["scale_version"],
                     "scale": rating["scale_definition"], "value": rating["value"], "observed_at": value["reported_at"],
                     "known_at": value["known_at"], "source_url": source_url})
+    latest_ratings = {}
+    for row in sorted(subjective, key=lambda r: (wi.stamp(r['observed_at']), wi.stamp(r['known_at']), r['record_id'])):
+        key = (row['workout_identity'] if row['kind'] == 'post_run' else row['week'], row['kind'], row['source'], row['metric'], row['scale_version'])
+        if key in latest_ratings:
+            excluded.append({'reason': 'EARLIER_RATING_FOR_SAME_WORKOUT_OR_WEEK', 'record_id': latest_ratings[key]['record_id'],
+                'source_url': latest_ratings[key]['source_url']})
+        latest_ratings[key] = row
+    subjective = list(latest_ratings.values())
+    subjective_series = series(subjective, ('kind', 'source', 'metric', 'scale_version'), 'value')
+    for group in subjective_series:
+        denominator = len(selected) if group['group']['kind'] == 'post_run' else len(weeks)
+        group.update(denominator=denominator, unknown=denominator-group['n'],
+            denominator_basis='Accepted independent workouts in saved snapshots.' if group['group']['kind'] == 'post_run' else 'Selected calendar weeks.')
     races, race_seen = [], set()
     for week in weeks:
         for actual in week["race_actuals"]:
@@ -409,14 +527,14 @@ def observations(db, weeks, cutoff, first, last):
     return {"identity_evidence": identity_evidence, "benchmarks": benchmarks, "benchmark_series": series(benchmarks,
                 ("distance_m", "category", "protocol", "rest_state", "control_state"), "elapsed_seconds"),
         "fitness_estimates": fitness_rows, "fitness_stability": series(fitness_rows,
-            ("config_version", "model_code", "window_days", "snapshot_kind"), "cs_mps"),
-        "subjective": subjective, "subjective_series": series(subjective, ("kind", "source", "metric", "scale_version"), "value"),
+            ("config_version", "model_code", "fitness_code", "window_days", "snapshot_kind"), "cs_mps"),
+        "subjective": subjective, "subjective_series": subjective_series,
         "feedback_reports": reports, "feedback_coverage": rate(len(reported_workouts), len(selected),
-            "Accepted independent running workouts observed in saved snapshots; this is not an assertion of complete import coverage."),
+            "Accepted independent running workouts with a nonmissing post-run report / accepted workouts in saved snapshots. Notes alone do not establish a numeric rating; this is not an assertion of complete import coverage.", unknown=len(selected) - len(reported_workouts)),
         "recorded_races": races, "exclusions": excluded,
         "methods": {"benchmarks": "One latest frozen whole-workout source per recorded identity, same distance/category/protocol and rest/control declarations. Qualification is recorded evidence, not external validation.",
             "fitness": "Latest recorded snapshot per cutoff week and config; compare only matching model code, lookback and snapshot kind. CS is an unvalidated candidate, not measured physiological improvement.",
-            "subjective": "Latest revision of each report known at the cutoff; compare only identical source, kind, metric and scale version. Missing ratings are not zero.",
+            "subjective": "Latest revision known at the cutoff, then latest reported rating per workout (or preweek), source, metric and scale. Compare identical source/kind/metric/scale only. All accepted workouts or selected weeks form the denominator; absent ratings remain unknown.",
             "difference": "Last minus first observed value; no adjustment for confounding and no causal attribution."}}
 
 
@@ -428,14 +546,24 @@ def series(rows, fields, measurement):
     for key, values in sorted(groups.items(), key=lambda item: str(item[0])):
         values.sort(key=lambda r: (wi.stamp(r["observed_at"]), wi.stamp(r["known_at"]), r["source_url"]))
         known = [(r, Fraction(str(r[measurement]))) for r in values if r[measurement] is not None]
-        with localcontext() as ctx:
-            ctx.prec = 256
-            difference = str(known[-1][1] - known[0][1]) if len(known) > 1 else None
+        difference = exact_text(known[-1][1] - known[0][1]) if len(known) > 1 else None
         result.append({"group": dict(zip(fields, key)), "measurement": measurement, "n": len(known),
-            "unknown": len(values) - len(known), "first": str(known[0][1]) if known else None,
-            "last": str(known[-1][1]) if known else None, "last_minus_first": difference,
-            "minimum": str(min(n for _, n in known)) if known else None,
-            "maximum": str(max(n for _, n in known)) if known else None,
+            "unknown": len(values) - len(known), "first": exact_text(known[0][1]) if known else None,
+            "last": exact_text(known[-1][1]) if known else None, "last_minus_first": difference,
+            "minimum": exact_text(min(n for _, n in known)) if known else None,
+            "maximum": exact_text(max(n for _, n in known)) if known else None,
             "status": "OBSERVED_DIFFERENCE" if difference is not None else "NEED_TWO_COMPARABLE_OBSERVATIONS",
             "observations": values})
     return result
+
+
+def exact_text(value):
+    denominator = value.denominator
+    for divisor in (2, 5):
+        while denominator % divisor == 0:
+            denominator //= divisor
+    if denominator != 1:
+        return str(value)
+    with localcontext() as ctx:
+        ctx.prec = max(400, len(str(abs(value.numerator))) + len(str(value.denominator)) + 1)
+        return format(Decimal(value.numerator) / Decimal(value.denominator), 'f')

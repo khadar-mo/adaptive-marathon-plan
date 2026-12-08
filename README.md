@@ -666,3 +666,27 @@ Runtime timing measures the enclosing computation/write transaction, separately
 from deterministic candidate hashes. Outcome observation does not establish
 coaching benefit. See [P7 acceptance](docs/specs/p7-acceptance.md) for the public
 entry contract, integration evidence and evaluation limits.
+
+### See coaching outcomes across weeks
+
+Choose **Coaching outcomes over time** in a weekly audit, or open
+`/coaching-outcomes`. Select inclusive Monday weeks and a UTC **Known by** cutoff.
+The default is 12 London weeks ending in the cutoff's current week; up to 104
+weeks can be selected. Tables scroll horizontally on a narrow screen and support
+keyboard focus and arrow keys. The report and its JSON download are read only.
+
+The report shows distance and session adherence, recorded prescription changes,
+committed target alternatives, warning decisions, scheduling conflicts, session
+spikes and date rearrangements with their actual denominators and source links.
+Only explicitly closed weeks with authoritative actual totals enter distance
+adherence. Unreported sessions, missing coverage or missing feedback remain unknown.
+Prospective, mixed and reconstructed outcomes appear separately. Benchmark/race,
+fitness-estimate and subjective observations are grouped by comparable recorded
+methods or scales; differences do not establish that coaching caused improvement.
+
+`GET /api/coaching-outcomes` and `/api/coaching-outcomes/export` accept
+`from_week`, `to_week` and `as_of`. Keep all three returned values to reproduce
+the same report; `report_hash` identifies its content. A source correction changes
+the current view while an earlier knowledge cutoff keeps the earlier evidence.
+See [coaching outcome acceptance](docs/specs/coaching-outcomes-acceptance.md) for
+definitions, worked counts, limitations and verification.

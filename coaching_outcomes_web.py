@@ -1,5 +1,4 @@
 """Accessible, read-only longitudinal coaching report."""
-import json
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request
@@ -11,6 +10,14 @@ from planner_views import amount, detail
 import views
 
 router = APIRouter()
+STYLE = '''<style>
+body {max-width:76rem}
+#coaching-report table {min-width:58rem; width:100%; overflow-wrap:normal}
+#coaching-report th, #coaching-report td {vertical-align:top; min-width:5.5rem; max-width:22rem}
+#coaching-report td details {min-width:9rem; max-width:22rem; overflow-wrap:anywhere}
+#coaching-report .totals dd {font-size:1.05rem}
+#known-by {width:26rem; max-width:100%}
+</style>'''
 LABELS = {
     "closed_weeks": "Explicitly closed weeks",
     "distance_adherence": "Completed / approved metres",
@@ -21,6 +28,8 @@ LABELS = {
     "flagged_sessions": "Distinct sessions flagged for distance review",
     "explicitly_missed": "Explicitly missed sessions",
     "different_date_completion": "Sessions completed on a different date",
+    "rearranged_sessions": "Sessions moved to another planned date",
+    "committed_target_overrides": "Committed target alternatives and overrides",
     "long_run_completion": "Long runs completed",
     "primary_quality_completion": "Principal quality workouts completed",
 }
@@ -42,14 +51,14 @@ def export(request: Request, from_week: str | None = None, to_week: str | None =
 
 def filters(first, last, cutoff):
     return ('<form method="get"><fieldset><legend>Report range</legend>'
-        f'<label for="from-week">From Monday</label><input id="from-week" type="date" name="from_week" value="{e(first)}" required>'
-        f'<label for="to-week">Through Monday</label><input id="to-week" type="date" name="to_week" value="{e(last)}" required>'
-        f'<label for="known-by">Known by (UTC timestamp)</label><input id="known-by" name="as_of" value="{e(cutoff)}" placeholder="Leave blank for now">'
+        f'<label for="from-week">From Monday<input id="from-week" type="date" name="from_week" value="{e(first)}" required></label>'
+        f'<label for="to-week">Through Monday<input id="to-week" type="date" name="to_week" value="{e(last)}" required></label>'
+        f'<label for="known-by">Known by (UTC timestamp)<input id="known-by" name="as_of" value="{e(cutoff)}" placeholder="Leave blank for now"></label>'
         '<button>Show report</button></fieldset></form>')
 
 
 def measure(value):
-    proportion = f'{value["percent"]}%' if value["percent"] is not None else 'Unknown — no eligible observations'
+    proportion = f'{value["percent"]}%' if value["percent"] is not None else 'Undefined — zero denominator' if value['status'] == 'ZERO_DENOMINATOR' else 'Unknown — no eligible observations'
     return (f'<strong>{e(proportion)}</strong> · {value["numerator"]:,} / {value["denominator"]:,}'
         f'<small>{e(value["denominator_basis"])} Unknown or excluded: {value["unknown"]:,}.</small>')
 
@@ -65,15 +74,18 @@ def table(headers, rows, label):
 def comparable(groups, label, unit):
     rows = []
     for group in groups:
-        description = ' · '.join(f'{key.replace("_", " ")}: {value if value is not None else "Unknown"}' for key, value in group["group"].items())
+        description = ' · '.join(f'{key.replace("_", " ")}: {value if value is not None else "Unknown"}' for key, value in group["group"].items() if key not in ('model_code', 'fitness_code'))
+        hashes = {key: value for key, value in group['group'].items() if key in ('model_code', 'fitness_code')}
+        description = e(description) + (detail('Recorded model code', hashes) if hashes else '')
         observations = '<ul>' + ''.join(f'<li><a href="{e(row["source_url"])}">{e(row["observed_at"])}</a>: '
             f'{e(row[group["measurement"]]) if row[group["measurement"]] is not None else "Unknown"} {e(unit)}</li>' for row in group["observations"]) + '</ul>'
-        rows.append([e(description), f'{group["n"]} observed; {group["unknown"]} unknown',
+        rows.append([description, f'{group["n"]} observed; {group["unknown"]} unknown',
             e(group['first']) if group['first'] is not None else 'Unknown',
             e(group['last']) if group['last'] is not None else 'Unknown',
             e(group['last_minus_first']) if group['last_minus_first'] is not None else 'Need two comparable observations',
+            f'{e(group["minimum"])} – {e(group["maximum"])}' if group['minimum'] is not None else 'Unknown',
             f'<details><summary>Source observations</summary>{observations}</details>'])
-    return table(['Comparable group', 'Evidence', f'First ({unit})', f'Last ({unit})', 'Last − first', 'Sources'], rows, label)
+    return table(['Comparable group', 'Evidence', f'First ({unit})', f'Last ({unit})', 'Last − first', 'Observed range', 'Sources'], rows, label)
 
 
 def content(result):
@@ -97,7 +109,10 @@ def content(result):
             e(week['coverage']), e(week['chronology']),
             '<br>'.join(f'{key.lower()}: {value}' for key, value in counts.items()) if week['closeout_id'] else 'No explicit closeout',
             e(', '.join(week['exclusions']) or 'None')])
-    body += '<h2>Weekly evidence and chronology</h2>' + table(['Week and audit', 'State', 'Original target', 'Current target', 'Actual', 'Known subtotal', 'Coverage', 'Chronology', 'Session outcomes', 'Aggregate exclusions'], rows, 'Weekly coaching evidence')
+    body += '<h2>Weekly evidence and chronology</h2><p>Tables scroll horizontally on narrow screens. Focus a table and use the arrow keys, or swipe, to inspect every column.</p>' + table(['Week and audit', 'State', 'Original target', 'Current target', 'Actual', 'Known subtotal', 'Coverage', 'Chronology', 'Session outcomes', 'Aggregate exclusions'], rows, 'Weekly coaching evidence')
+    body += '<h2>Outcomes separated by chronology</h2>' + table(['Chronology', 'Closed / selected weeks', 'Completed / approved metres', 'Missed / reported sessions'], [
+        [e(row['chronology']), f'{row["closed_weeks"]} / {row["weeks"]}', measure(row['distance_adherence']), measure(row['explicitly_missed'])]
+        for row in result['outcome_strata']], 'Outcome chronology groups')
     adaptation = result['adaptation']
     body += '<h2>Comparable benchmark and race performance</h2><p>' + e(adaptation['methods']['benchmarks']) + '</p>'
     body += comparable(adaptation['benchmark_series'], 'Comparable performance', 'seconds')
@@ -115,6 +130,8 @@ def content(result):
     for label, evidence in [('Recorded prescription changes', [c for w in result['weeks'] for c in w['changes']]),
         ('Assessed scheduling candidates', result['candidate_observations']), ('Deliberate warning decisions', result['warning_decisions']),
         ('Distinct flagged session evidence', result['flagged_sessions']), ('Available feedback and missingness', adaptation['feedback_reports']),
+        ('Recorded date rearrangements', result['rearrangements']),
+        ('Target selections, committed overrides and rejections', result['target_decisions']),
         ('Performance exclusions', adaptation['exclusions'])]:
         body += detail(label, evidence)
     return body + '</section>'
@@ -125,6 +142,6 @@ def page(request: Request, from_week: str | None = None, to_week: str | None = N
     try:
         result = data(request, from_week, to_week, as_of)
     except HTTPException as exc:
-        return HTMLResponse(views.page('Coaching outcomes over time', filters(from_week, to_week, as_of)
+        return HTMLResponse(views.page('Coaching outcomes over time', STYLE + filters(from_week, to_week, as_of)
             + f'<p role="alert">{e(exc.detail)}</p>'), status_code=exc.status_code)
-    return views.page('Coaching outcomes over time', filters(result['from_week'], result['to_week'], result['knowledge_as_of']) + content(result))
+    return views.page('Coaching outcomes over time', STYLE + filters(result['from_week'], result['to_week'], result['knowledge_as_of']) + content(result))

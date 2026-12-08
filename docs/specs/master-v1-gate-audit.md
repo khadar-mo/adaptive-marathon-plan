@@ -18,6 +18,13 @@ to issue #26; its PR records final independent review and full CI evidence. The
 record exact source/decision replay, explicit immutable closeout, and public
 API/browser evidence. P7 does not authorize deployment or release.
 
+Follow-up #72 makes B14.3/C14.3 outcome monitoring inspectable across a selected
+week range at a recorded-knowledge cutoff. The [coaching outcome report](coaching-outcomes-acceptance.md)
+joins existing immutable evidence and separates prospective, mixed and
+reconstructed observations. It adds no dose policy, physiological validation or
+causal claim. The original ten milestone identities and historical baseline below
+remain unchanged.
+
 The runner confirmed all ten Garmin comparisons passed on 26 November 2026.
 Earlier blanket manual UNVERIFIED statements are historical and no longer imply
 those comparisons remain outstanding. Individual physiological validity, personal
