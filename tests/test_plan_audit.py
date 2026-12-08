@@ -81,3 +81,28 @@ async def test_empty_audit_does_not_create_store_and_strict_closeout_json(histor
             assert (await client.post(API, content=body)).status_code == 422
         assert (await client.post(API, content=b"0" * (256 * 1024 + 1))).status_code == 413
         assert (await client.post(API, json={}, headers={"Origin": "https://elsewhere.invalid"})).status_code == 403
+
+
+async def test_opaque_external_source_snapshot_does_not_break_audit(history):
+    from test_workload import coverage
+    from test_planner import capture
+    async with server() as c:
+        plan,snapshot,raw=await setup(c,complete=False)
+        census=coverage(source_id='independent-external-manifest',basis='START',lower_utc='2026-10-26T00:00:00Z',upper_utc='2026-11-02T00:00:00Z',upper_inclusive=False,observed_through='2026-11-02T00:00:00Z',reported_at='2026-11-02T00:00:00Z',source_refs=[{'provider':'synthetic-manifest-system','snapshot_id':'a'*64}])
+        r=await c.post('/api/workload/import',files={'file':('census.json',json.dumps(census),'application/json')});assert r.status_code==200,r.text
+        snapshot=await capture(c,as_of='2026-11-02T00:00:00Z')
+        r=await c.post(API,json={**raw,'snapshot_id':snapshot['id']});assert r.status_code==200,r.text
+        closeout=r.json()['record'];assert closeout['completed_m']==10501
+        responses=[]
+        for path in [AUDIT,AUDIT+'/export',AUDIT+'/replay','/audit?week=2026-10-26']:
+            r=await c.get(path);responses.append({'path':path,'status':r.status_code,'error':r.text[:180] if r.status_code!=200 else None})
+        assert all(x['status']==200 for x in responses),'Opaque imported source references were treated as local G6 IDs'
+
+
+async def test_missing_real_snapshot_dependency_never_replays_as_identical(history):
+    async with server() as client:
+        plan, snapshot, body = await setup(client)
+        with app.app.state.store.connect(write=True) as db:
+            db.execute('DELETE FROM fm_snapshots WHERE id=?', (plan['snapshot_id'],))
+        for route in (AUDIT, AUDIT + '/export', AUDIT + '/replay'):
+            assert (await client.get(route)).status_code == 404

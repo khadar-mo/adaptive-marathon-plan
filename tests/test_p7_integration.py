@@ -20,6 +20,8 @@ async def test_scheduler_spikes_are_counted_in_audit(history):
         scheduled=(await post(client,'/api/scheduling/weeks/'+WEEK+'/reallocate',schedule_request(plan,candidate)))['record']
         spikes=[w for w in scheduled['result']['warnings'] if w['code']=='SESSION_DISTANCE_REVIEW']
         assert len(spikes)==1 and spikes[0]['source']=='long-1', scheduled['result']['warnings']
+        export=(await client.get('/api/audit/weeks/'+WEEK+'/export')).json()
+        assert len(export['artifacts']['baseline_proposals'])==1
         audit=(await client.get('/api/audit/weeks/'+WEEK)).json()
         assert (await client.get('/api/audit/weeks/'+WEEK,params={'version':plan['version_id']})).json()['monitoring']['flagged_session_spikes']==0
         assert audit['monitoring']['flagged_session_spikes']==len(spikes), {'audit_count':audit['monitoring']['flagged_session_spikes'],'saved_warnings':spikes}
@@ -142,3 +144,62 @@ async def test_exact_closeout_source_correction_keeps_original_prescription(hist
         assert second['prescription_revision']==first['prescription_revision'] and second['previous_id']==first['version_id']
         assert (await client.get(AUDIT,params={'version':first_plan['version_id']})).json()==old_view
         assert (await client.get(AUDIT+'/replay')).json()['status']=='IDENTICAL'
+
+@pytest.mark.anyio
+async def test_historical_reference_does_not_duplicate_unchanged_session(history):
+    from test_outcomes import setup as outcome_setup, API
+    from test_planner import event
+    async with server() as client:
+        original,snapshot,body=await outcome_setup(client)
+        current=await event(client,{'action':'REFRESH','cause_code':'SCHEDULE_ONLY','request_id':'same-prescription-new-evidence','expected_revision':original['version_id'],'snapshot_id':snapshot['id'],'actor':'Synthetic reviewer','reason':'Refresh evidence without changing any prescribed session'})
+        assert [s['version_id'] for s in current['sessions']]==[s['version_id'] for s in original['sessions']]
+        request={**body,'expected_revision':current['version_id'],'plan_revision':current['version_id'],'entries':[body['entries'][0],{'session_id':'missed','plan_revision':original['version_id'],'outcome':'MISSED'}]}
+        duplicate={**request,'entries':request['entries']+[{'session_id':'missed','outcome':'UNREPORTED'}]}
+        assert (await client.post(API,json=duplicate)).status_code==422
+        response=await client.post(API,json=request)
+        assert response.status_code==200,response.text
+        result=response.json()['record']
+        assert result['adherence']['session_counts']=={'COMPLETED':0,'SHORTENED':1,'MISSED':1,'UNREPORTED':1},[(s['session_id'],s['session_version'],s['outcome'],s['plan_revision']) for s in result['sessions']]
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('posthoc_target', [False, True])
+async def test_posthoc_current_target_is_not_labelled_wholly_prospective(history, monkeypatch, posthoc_target):
+    import json
+    from datetime import datetime,timedelta,timezone
+    import availability,canonical,context_data,storage
+    import workload_inputs as wi
+    from demo_recordings import convert_datetime_to_timestamp
+    from test_scheduling import future_setup
+    from test_fit_import import upload
+    from test_fitness import steady
+    from test_workload import coverage
+    from test_planner import proposal
+    async with server() as c:
+        week,plan,candidate=await future_setup(c)
+        schedule=(await post(c,'/api/scheduling/weeks/'+week+'/reallocate',schedule_request(plan,candidate)))['record']
+        await post(c,'/api/scheduling/weeks/'+week+'/approval',{'request_id':'initial-published-prescription','expected_revision':schedule['planner_revision_id'],'expected_schedule':schedule['version_id'],'candidate_id':schedule['result']['candidate_id'],'warning_ids':[w['warning_id'] for w in schedule['result']['warnings']],'confirm':True,'actor':'Synthetic reviewer','reason':'Original prospective prescription'})
+        endpoint='/api/planner/weeks/'+week
+        original=(await c.get(endpoint)).json()['current']
+        assert original['status']=='ACTIVE' and original['snapshot']['header']['kind']=='RETROSPECTIVE_AS_KNOWN_AT_T'
+        first=sorted(original['sessions'],key=lambda s:s['start']['utc'])[0]
+        end=(datetime.fromisoformat(week)+timedelta(days=7)).replace(tzinfo=timezone.utc).isoformat(timespec='microseconds')
+        for module,name in [(availability,'now'),(wi,'now'),(canonical,'knowledge_time'),(storage,'now'),(context_data,'now')]:monkeypatch.setattr(module,name,lambda:end)
+        imported=await upload(c,('actual-before-retarget.fit',steady(99,distance=8000,elapsed=3600,start=convert_datetime_to_timestamp(datetime.fromisoformat(first['start']['utc'])))))
+        aid=imported['activities'][0]['id']
+        census=coverage(source_id='complete-retarget-week',basis='START',lower_utc=week+'T00:00:00Z',upper_utc=end,upper_inclusive=False,observed_through=end,reported_at=end)
+        r=await c.post('/api/workload/import',files={'file':('census.json',json.dumps(census),'application/json')});assert r.status_code==200,r.text
+        snapshot=await post(c,'/api/snapshots',{})
+        current=(await c.get(endpoint)).json()['current']
+        if posthoc_target:
+            pending=(await post(c,endpoint+'/events',proposal(snapshot,request_id='retrospective-target',expected_revision=current['version_id'],cause_code='USER_EDIT',options=[{'option_id':'manual','label':'Posthoc synthetic target','target_m':8000}])) )['record']
+            latest=(await post(c,endpoint+'/events',{'action':'APPROVE_TARGET','request_id':'retrospective-target-consent','expected_revision':pending['version_id'],'candidate_id':pending['proposal']['candidate_id'],'option_id':'manual','confirm':True,'actor':'Synthetic reviewer','reason':'Explicit retrospective target fixture'}))['record']
+        else:
+            latest=(await post(c,endpoint+'/events',{'action':'REFRESH','request_id':'unchanged-late-refresh','expected_revision':current['version_id'],'snapshot_id':snapshot['id'],'cause_code':'SCHEDULE_ONLY','actor':'Synthetic reviewer','reason':'Refresh evidence without issuing a new prescription'}))['record']
+            assert [s['version_id'] for s in latest['sessions']]==[s['version_id'] for s in original['sessions']]
+        closed=(await post(c,'/api/outcomes/weeks/'+week,{'request_id':'mixed-chronology-closeout','expected_revision':latest['version_id'],'expected_closeout':None,'plan_revision':original['version_id'] if posthoc_target else latest['version_id'],'snapshot_id':snapshot['id'],'actor':'Synthetic reviewer','reason':'Check exact target and session chronology','confirm':True,'entries':[{'session_id':first['session_id'],'outcome':'SHORTENED','actual_activity_id':aid}]}))['record']
+        target=8000 if posthoc_target else 80000
+        assert closed['original_approved_m']==80000 and closed['active_approved_m']==target and closed['completed_m']==8000
+        assert closed['adherence']['distance_fraction']=={'numerator':8000,'denominator':target}
+        assert closed['evaluation']['kind']==('RETROSPECTIVE_RECONSTRUCTION' if posthoc_target else 'PROSPECTIVE_OBSERVATION'),closed['evaluation']
+        assert ('TARGET_NOT_APPROVED_BEFORE_WEEK' in closed['evaluation']['chronology']['effective_target']['reasons'])==posthoc_target
+        assert (await c.get('/api/audit/weeks/'+week+'/replay')).json()['status']=='IDENTICAL'

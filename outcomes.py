@@ -55,6 +55,56 @@ def version(db, week, identity):
     return json.loads(row[0]) if row else None
 
 
+def evaluation_chronology(inputs, sessions):
+    """Qualify only the exact effective target and reported session versions."""
+    basis = inputs["chronology_basis"]
+    approval = basis["effective_target_approval"]
+    approved_at = approval.get("decided_at") if approval else None
+    target_reasons = []
+    if not approved_at:
+        target_reasons.append("TARGET_APPROVAL_TIME_NOT_RECORDED")
+    elif wi.stamp(approved_at) >= wi.stamp(inputs["accounting"]["start_utc"]):
+        target_reasons.append("TARGET_NOT_APPROVED_BEFORE_WEEK")
+    if basis["target_snapshot_kind"] != fm_snapshots.AS_KNOWN:
+        target_reasons.append("TARGET_BASIS_NOT_AS_KNOWN")
+    acquisitions = {}
+    for actual in inputs["accounting"]["actuals"]:
+        clocks = [s["first_source_evidence"]["known_at"] for s in actual["identity"]["sources"]
+                  if s.get("first_source_evidence", {}).get("known_at")]
+        acquired_at = min(clocks, key=wi.stamp) if clocks else None
+        acquisitions[actual["activity_id"]] = acquired_at
+        if not acquired_at:
+            target_reasons.append("ACTUAL_ACQUISITION_NOT_RECORDED")
+        elif approved_at and wi.stamp(approved_at) >= wi.stamp(acquired_at):
+            target_reasons.append("TARGET_NOT_APPROVED_BEFORE_ACTUAL_ACQUISITION")
+    rows = []
+    for entry in sessions:
+        session, actual = entry["prescription"], entry["actual"]
+        issued_at = session.get("created_at")
+        outcome_start = actual["start_utc"] if actual else (session.get("start") or {}).get("utc", inputs["accounting"]["start_utc"])
+        reasons = []
+        if not issued_at:
+            reasons.append("SESSION_ISSUE_TIME_NOT_RECORDED")
+        elif wi.stamp(issued_at) >= wi.stamp(outcome_start):
+            reasons.append("SESSION_NOT_ISSUED_BEFORE_OUTCOME")
+        if basis["session_snapshot_kinds"].get(session["snapshot_id"]) != fm_snapshots.AS_KNOWN:
+            reasons.append("SESSION_BASIS_NOT_AS_KNOWN")
+        acquired_at = acquisitions[actual["activity_id"]] if actual else None
+        if actual and not acquired_at:
+            reasons.append("ACTUAL_ACQUISITION_NOT_RECORDED")
+        elif actual and issued_at and wi.stamp(issued_at) >= wi.stamp(acquired_at):
+            reasons.append("SESSION_NOT_ISSUED_BEFORE_ACTUAL_ACQUISITION")
+        rows.append({"session_version": entry["session_version"], "plan_revision": entry["plan_revision"],
+            "issued_at": issued_at, "outcome_start": outcome_start, "first_recorded_acquisition": acquired_at,
+            "status": "PROSPECTIVE" if not reasons else "RETROSPECTIVE_OR_UNESTABLISHED", "reasons": reasons})
+    target = {"approval": approval, "snapshot_kind": basis["target_snapshot_kind"],
+        "status": "PROSPECTIVE" if not target_reasons else "RETROSPECTIVE_OR_UNESTABLISHED",
+        "reasons": sorted(set(target_reasons))}
+    return {"schema_version": "outcome-chronology-v1", "effective_target": target, "sessions": rows,
+        "wholly_prospective": not target_reasons and all(not r["reasons"] for r in rows),
+        "basis": "Original effective target approval and session issue clocks, before outcomes and recorded acquisition; unchanged refreshes do not issue a new prescription."}
+
+
 def calculate(inputs, submitted, previous, at):
     plan, account = inputs["prescription"], inputs["accounting"]
     authority = inputs["closing_prescription"]
@@ -63,10 +113,14 @@ def calculate(inputs, submitted, previous, at):
     prescribed = {(p["version_id"], s["session_id"]): s for p in inputs["prescriptions"] for s in p["sessions"]}
     if len(entries) != len(submitted["entries"]) or set(entries) - prescribed.keys():
         raise ValueError("Each entry must identify one unique session in an exact prescribed revision of this week.")
+    explicit_versions = {prescribed[key]["version_id"]: key for key in entries}
+    if len(explicit_versions) != len(entries):
+        raise ValueError("Submit one outcome per unchanged session version, even when it appears in several plan revisions.")
     actuals = {member: a for a in account["actuals"] for member in a["identity"]["member_ids"]}
     used, sessions = set(), []
-    keys = [(plan["version_id"], s["session_id"]) for s in plan["sessions"]]
-    keys += [key for key in entries if key not in keys]
+    keys = [explicit_versions.get(s["version_id"], (plan["version_id"], s["session_id"])) for s in plan["sessions"]]
+    seen_versions = {prescribed[key]["version_id"] for key in keys}
+    keys += [key for key in entries if prescribed[key]["version_id"] not in seen_versions]
     for anchor, session_id in keys:
         session = prescribed[anchor, session_id]
         entry = entries.get((anchor, session_id), {"session_id": session_id, "outcome": "UNREPORTED", "actual_activity_id": None, "note": None})
@@ -95,6 +149,8 @@ def calculate(inputs, submitted, previous, at):
             "actor": submitted["actor"], "reason": submitted["reason"]})
     completed = account["completed_m"]
     target = authority["active_approved_m"]
+    chronology = evaluation_chronology(inputs, sessions) if "chronology_basis" in inputs else None
+    prospective = chronology["wholly_prospective"] if chronology else inputs["prospective"]
     record = {"schema_version": VERSION, "week": plan["week"], "revision": previous["revision"] + 1 if previous else 1,
         "previous_id": previous["version_id"] if previous else None, "created_at": at, "submitted": submitted,
         "prescription_revision": plan["version_id"], "current_prescription_revision": authority["version_id"],
@@ -111,7 +167,8 @@ def calculate(inputs, submitted, previous, at):
             "absence_is_missed": False},
         "feedback": inputs["feedback"], "benchmarks": inputs["benchmarks"],
         "strength": inputs["strength"], "race_actuals": account.get("race_actuals", []),
-        "evaluation": {"kind": "PROSPECTIVE_OBSERVATION" if inputs["prospective"] else "RETROSPECTIVE_RECONSTRUCTION",
+        "evaluation": {"kind": "PROSPECTIVE_OBSERVATION" if prospective else "RETROSPECTIVE_RECONSTRUCTION",
+            **({"chronology": chronology} if chronology else {}),
             "personal_prediction_validity": "NOT_VALIDATED", "causal_benefit": "NOT_ESTABLISHED",
             "limitation": "Completion and reported changes do not establish that the prescription caused benefit."},
         "input_hash": digest(inputs)}
@@ -179,11 +236,17 @@ def save(store, week, raw):
         bundle = fitness.unpack(fm_snapshots.get_row(db, event.snapshot_id)["inputs"])
         contexts = planner_refresh.context_for_week(bundle["g5"]["context_records"], snapshot["planner"]["actuals"], week)
         _, _, start, _ = availability.week_bounds(week)
+        approval = authority["approvals"][-1] if authority["approvals"] else None
+        approval_row = db.execute("SELECT payload FROM planner_revisions WHERE event_id=?", (approval["event_id"],)).fetchone() if approval else None
+        target_kind = json.loads(approval_row[0])["snapshot"]["header"]["kind"] if approval_row else None
+        session_snapshots = {s["snapshot_id"] for p in prescriptions for s in p["sessions"]}
         inputs = {"prescription": plan, "closing_prescription": authority, "prescriptions": prescriptions,
             "snapshot": snapshot, "accounting": account,
             "feedback": [r for r in contexts if r["kind"] != "strength"],
             "strength": [r for r in contexts if r["kind"] == "strength"],
             "benchmarks": [o for o in bundle["observations"] if o["ref"]["activity_id"] in {a["activity_id"] for a in account["actuals"] + account.get("race_actuals", [])}],
+            "chronology_basis": {"effective_target_approval": approval, "target_snapshot_kind": target_kind,
+                "session_snapshot_kinds": {key: fm_snapshots.get_row(db, key)["kind"] for key in sorted(session_snapshots)}},
             "prospective": wi.stamp(plan["created_at"]) < start and plan["snapshot"]["header"]["kind"] == fm_snapshots.AS_KNOWN}
         record = calculate(inputs, submitted, previous, at)
         sequence = prior["revision"] + 1

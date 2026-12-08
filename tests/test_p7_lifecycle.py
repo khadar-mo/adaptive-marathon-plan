@@ -51,7 +51,25 @@ async def test_original_prescription_after_normal_actual_refresh(history,monkeyp
         assert sum(s['outcome']=='SHORTENED' for s in closed['sessions'])==1
         assert sum(s['outcome']=='MISSED' for s in closed['sessions'])==1
         assert sum(s['outcome']=='UNREPORTED' for s in closed['sessions'])==1
+        assert closed['evaluation']['kind']=='PROSPECTIVE_OBSERVATION',closed['evaluation']
         audit=(await c.get('/api/audit/weeks/'+week)).json()
         assert audit['acknowledgements'] and audit['acknowledgements'][-1]['decision']['warning_ids']
         replayed=(await c.get('/api/audit/weeks/'+week+'/replay')).json()
         assert replayed['status']=='IDENTICAL',[r for r in replayed['checks'] if r['status']!='IDENTICAL']
+        frozen=(await c.get('/api/audit/weeks/'+week,params={'version':old.json()['planner_revision']['version_id']})).json()
+        # Same target, but this distinct replacement session was issued after
+        # the actual ended. Its later source revision must not borrow the
+        # default prescription's prospective label.
+        later=current['sessions'][0]
+        actual=next(s['actual'] for s in closed['sessions'] if s['actual'])
+        assert later['created_at']>actual['end_utc']
+        correction={**body,'request_id':'late-session-reference','expected_revision':old.json()['planner_revision']['version_id'],
+            'expected_closeout':closed['version_id'],'entries':[{'session_id':later['session_id'],'plan_revision':current['version_id'],
+                'outcome':'SHORTENED','actual_activity_id':actual_id}]}
+        revised=(await post(c,'/api/outcomes/weeks/'+week,correction))['record']
+        assert revised['evaluation']['kind']=='RETROSPECTIVE_RECONSTRUCTION'
+        assert revised['evaluation']['chronology']['effective_target']['status']=='PROSPECTIVE'
+        selected=next(r for r in revised['evaluation']['chronology']['sessions'] if r['session_version']==later['version_id'])
+        assert 'SESSION_NOT_ISSUED_BEFORE_OUTCOME' in selected['reasons']
+        assert (await c.get('/api/audit/weeks/'+week,params={'version':old.json()['planner_revision']['version_id']})).json()==frozen
+        assert (await c.get('/api/audit/weeks/'+week+'/replay')).json()['status']=='IDENTICAL'

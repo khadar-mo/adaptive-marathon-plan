@@ -30,16 +30,19 @@ def _payload(row):
 
 
 def _known(value, cutoff, fallback=None):
-    clock = value.get("created_at", value.get("processed_at", value.get("decided_at", fallback)))
+    clock = value.get("created_at", value.get("received_at", value.get("processed_at", value.get("decided_at", fallback))))
     return clock is not None and wi.stamp(clock) <= wi.stamp(cutoff)
 
 
-def _snapshot_refs(value):
-    if isinstance(value, dict):
-        return {v for k, v in value.items() if k == "snapshot_id" and isinstance(v, str)} | set().union(*(_snapshot_refs(v) for v in value.values()))
-    if isinstance(value, list):
-        return set().union(*(_snapshot_refs(v) for v in value))
-    return set()
+def _snapshot_refs(table, value):
+    # These are schema-owned local G6 links. Provider source_refs and arbitrary
+    # notes may also use the word snapshot_id, without referring to this database.
+    if table == "planned_fueling_versions":
+        return {value["completion"]["snapshot_id"]} if value["completion"] else set()
+    if table == "taper_policies":
+        return {value["race_link"]["snapshot_id"]} if value["race_link"] else set()
+    fields = ("snapshot_id", "compared_snapshot_id") if table == "planner_input_handlings" else ("snapshot_id",)
+    return {value[field] for field in fields if value.get(field) is not None}
 
 
 def evaluation_audit(prediction, evaluation):
@@ -72,6 +75,10 @@ def export(store, week, *, identity=None, as_of=None):
         # A version permalink has an immutable evidence horizon. Later knowledge
         # is available only through a later version or an explicit as-of report.
         horizon = plan["created_at"] if identity else as_of
+        metadata = audit_provenance.read(db, "planner_revisions", chosen["id"])
+        frontier = metadata.get("recorded_artifact_frontier") if identity else None
+        def boundary(table):
+            return frontier.get(table, 0) if frontier is not None else 2**63 - 1
         chain = [r for r in eligible if r["revision"] <= plan["revision"]]
         events = [dict(db.execute("SELECT * FROM planner_events WHERE id=?", (r["event_id"],)).fetchone()) for r in chain]
         artifacts = {}
@@ -79,27 +86,29 @@ def export(store, week, *, identity=None, as_of=None):
             if not wi.table(db, table):
                 artifacts[table] = []
                 continue
-            artifacts[table] = [dict(r) for r in db.execute(f"SELECT * FROM {table} WHERE week=? ORDER BY rowid", (week,))
+            artifacts[table] = [dict(r) for r in db.execute(f"SELECT * FROM {table} WHERE week=? AND rowid<=? ORDER BY rowid", (week, boundary(table)))
                                 if _known(_payload(r), horizon)]
+        closed_ids = {json.loads(r["payload"]).get("closeout_id") for r in chain}
+        artifacts["outcome_closeouts"] = [r for r in artifacts["outcome_closeouts"] if r["id"] in closed_ids]
         for table in ("taper_versions", "taper_policies"):
-            artifacts[table] = [dict(r) for r in db.execute(f"SELECT * FROM {table} ORDER BY rowid")
+            artifacts[table] = [dict(r) for r in db.execute(f"SELECT * FROM {table} WHERE rowid<=? ORDER BY rowid", (boundary(table),))
                 if _known(_payload(r), horizon) and week in (_payload(r).get("weeks") or
                     [w["week"] for w in _payload(r).get("result", {}).get("weeks", [])])] if wi.table(db, table) else []
         source_ids = {s for r in artifacts["planner_input_handlings"] for s in _payload(r)["source_ids"]}
         receipts = [dict(r) for r in db.execute("SELECT * FROM planner_input_receipts WHERE week=?", (week,)) if r["source_id"] in source_ids] if wi.table(db, "planner_input_receipts") else []
         sources = [dict(db.execute("SELECT * FROM planner_input_sources WHERE id=?", (key,)).fetchone()) for key in sorted(source_ids)]
         _, _, first, last = availability.week_bounds(week)
-        predictions = [_payload(r) for r in db.execute("SELECT payload FROM fm_predictions ORDER BY rowid")
+        predictions = [_payload(r) for r in db.execute("SELECT payload FROM fm_predictions WHERE rowid<=? ORDER BY rowid", (boundary("fm_predictions"),))
             if _known(_payload(r), horizon) and first <= wi.stamp(_payload(r)["scheduled_start"]) < last] if wi.table(db, "fm_predictions") else []
         ids = {p["id"] for p in predictions}
-        evaluations = [_payload(r) for r in db.execute("SELECT payload FROM fm_evaluations ORDER BY rowid")
+        evaluations = [_payload(r) for r in db.execute("SELECT payload FROM fm_evaluations WHERE rowid<=? ORDER BY rowid", (boundary("fm_evaluations"),))
             if _payload(r)["prediction_id"] in ids and _known(_payload(r), horizon)] if wi.table(db, "fm_evaluations") else []
         snapshot_ids = {json.loads(r["payload"])["snapshot_id"] for r in chain}
         snapshot_ids.update(p["snapshot_id"] for p in predictions)
         snapshot_ids.update(e["outcome_snapshot_id"] for e in evaluations)
-        for rows in artifacts.values():
+        for table, rows in artifacts.items():
             for row in rows:
-                snapshot_ids.update(_snapshot_refs(_payload(row)))
+                snapshot_ids.update(_snapshot_refs(table, _payload(row)))
         snapshots = []
         for key in sorted(snapshot_ids):
             row = fm_snapshots.get_row(db, key)
@@ -112,6 +121,8 @@ def export(store, week, *, identity=None, as_of=None):
             provenance[family] = {value["id"]: audit_provenance.read(db, family, value["id"]) for value in values}
     result = {"schema_version": VERSION, "week": week, "plan_revision": plan["version_id"],
         "knowledge_as_of": horizon, "mode": "FROZEN_VERSION" if identity else "AS_KNOWN_RECORDS",
+        "recorded_sequence_boundary": {"plan_event_sequence": chain[-1]["revision"],
+            "artifact_frontier": frontier, "status": "RECORDED" if frontier is not None else "TIMESTAMP_ONLY_LEGACY" if identity else "AS_OF_TIMESTAMP"},
         "plan_revisions": chain, "events": events, "artifacts": artifacts, "snapshots": snapshots,
         "input_delivery": {"sources": sources, "receipts": receipts},
         "prospective_ledger": {"predictions": predictions, "evaluations": evaluations,
