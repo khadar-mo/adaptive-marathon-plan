@@ -48,6 +48,17 @@ def test_coaching_report_browser_filters_exact_values_history_download_and_mobil
             expect(page.locator('#metric-distance_adherence')).to_contain_text('10,501 / 80,000')
             expect(page.get_by_role('region', name='Subjective feedback', exact=True)).to_contain_text(precision)
             assert 'Coaching benefit is not established' in page.locator('main').inner_text()
+            decisions = page.locator('details').filter(has=page.locator('summary', has_text='Target selections, committed overrides and rejections')).last
+            decisions.locator('summary').first.press('Enter')
+            source = decisions.get_by_role('link', name='Inspect source 1', exact=True)
+            assert source.get_attribute('href') == report['target_decisions'][0]['source_url']
+            source.press('Enter')
+            page.wait_for_url(base + report['target_decisions'][0]['source_url'])
+            expect(page.get_by_role('heading', level=1)).to_have_text('Plan audit and outcomes')
+            page.get_by_text('Specific approvals', exact=True).press('Enter')
+            assert report['target_decisions'][0]['approval']['approval_id'] in page.locator('main').inner_text()
+            page.go_back()
+            expect(page.locator('#coaching-report')).to_have_attribute('data-report-hash', report['report_hash'])
             for width in (1280, 375):
                 page.set_viewport_size({'width': width, 'height': 900})
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')

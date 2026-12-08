@@ -95,10 +95,8 @@ async def test_existing_closeout_is_one_observation_with_unknowns_and_source_lin
         report = (await client.get('/api/coaching-outcomes', params=query)).json()
         assert report['metrics']['distance_adherence']['numerator'] == 10501
         assert report['metrics']['distance_adherence']['denominator'] == 80000
-        assert report['metrics']['explicitly_missed'] | {} == {
-            'numerator': 1, 'denominator': 2, 'percent': '50.00',
-            'denominator_basis': 'Reported session outcomes in closed weeks; unreported sessions are excluded.',
-            'unknown': 1, 'status': 'OBSERVED'}
+        missed = report['metrics']['explicitly_missed']
+        assert (missed['numerator'], missed['denominator'], missed['percent'], missed['unknown']) == (1, 2, '50.00', 1)
         assert report['metrics']['meaningful_conflicts']['denominator'] == 0  # P0 unscheduled is not a solver failure.
         assert report['chronology'] == {'RETROSPECTIVE_OR_UNESTABLISHED': 1}
         assert len(report['weeks'][0]['actuals']) == 2

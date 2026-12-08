@@ -49,6 +49,28 @@ def export(request: Request, from_week: str | None = None, to_week: str | None =
     return JSONResponse(result, headers={"Content-Disposition": 'attachment; filename="coaching-outcomes.json"'})
 
 
+@router.get('/api/coaching-outcomes/observations/{snapshot_id}/{observation_id}')
+def observation_data(request: Request, snapshot_id: str, observation_id: str):
+    try:
+        return coaching_outcomes.benchmark_observation(request.app.state.store, snapshot_id, observation_id)
+    except KeyError:
+        raise HTTPException(404, 'Frozen observation not found in this snapshot.') from None
+
+
+@router.get('/coaching-outcomes/observations/{snapshot_id}/{observation_id}', response_class=HTMLResponse)
+def observation_page(request: Request, snapshot_id: str, observation_id: str):
+    value = observation_data(request, snapshot_id, observation_id)
+    body = (f'<section id="benchmark-observation" data-observation="{e(observation_id)}"><dl>'
+        f'<dt>Distance</dt><dd>{e(value["distance_m"])} m</dd><dt>Elapsed time</dt><dd>{e(value["elapsed_coordinate_s"])} seconds</dd>'
+        f'<dt>Recorded category</dt><dd>{e(value["provenance"]["category"])}</dd>'
+        f'<dt>Protocol</dt><dd>{e(value["provenance"].get("protocol") or "Unknown")}</dd></dl>'
+        '<p>These are saved source observations and declarations, not independent physiological validation.</p>'
+        f'<p><a href="/api/coaching-outcomes/observations/{e(snapshot_id)}/{e(observation_id)}">Exact observation JSON</a> · '
+        f'<a href="{e(value["activity_url"])}">Supporting frozen workout</a></p>'
+        + detail('Frozen qualification evidence', value['qualification']) + detail('Complete frozen observation', value) + '</section>')
+    return views.page('Saved benchmark observation', body)
+
+
 def filters(first, last, cutoff):
     return ('<form method="get"><fieldset><legend>Report range</legend>'
         f'<label for="from-week">From Monday<input id="from-week" type="date" name="from_week" value="{e(first)}" required></label>'
@@ -69,6 +91,12 @@ def table(headers, rows, label):
     return (f'<div class="table-wrap" tabindex="0" role="region" aria-label="{e(label)}"><table>'
         '<thead><tr>' + ''.join(f'<th scope="col">{e(h)}</th>' for h in headers) + '</tr></thead><tbody>'
         + ''.join('<tr>' + ''.join(f'<td>{cell}</td>' for cell in row) + '</tr>' for row in rows) + '</tbody></table></div>')
+
+
+def evidence_detail(title, rows):
+    content = '<ul>' + ''.join('<li>' + (f'<a href="{e(row["source_url"])}">Inspect source {index + 1}</a>' if row.get('source_url') else 'Source not established')
+        + detail('Recorded evidence', row) + '</li>' for index, row in enumerate(rows)) + '</ul>' if rows else '<p>No recorded observations.</p>'
+    return f'<details><summary>{e(title)}</summary>{content}</details>'
 
 
 def comparable(groups, label, unit):
@@ -100,16 +128,16 @@ def content(result):
     for key, value in result['metrics'].items():
         body += f'<div id="metric-{key}"><dt>{LABELS[key]}</dt><dd>{measure(value)}</dd></div>'
     body += '</dl><p>Rates combine the chronologies shown below. A reconstructed or mixed week is not prospective evidence. '
-    body += f'Session role not recorded: {result["session_role_unknown"]}. Running totals exclude strength and separately linked races.</p>'
+    body += f'Session role not recorded: {result["session_role_unknown"]}. Frozen training totals follow the race links recorded with their plan or closeout. Later links are displayed separately without rewriting accounting; strength remains separate.</p>'
     rows = []
     for week in result['weeks']:
-        counts = {outcome: sum(s['outcome'] == outcome for s in week['sessions']) for outcome in ('COMPLETED', 'SHORTENED', 'MISSED', 'UNREPORTED')}
+        counts = {outcome: sum(s['outcome'] == outcome for s in week['session_observations']) for outcome in ('COMPLETED', 'SHORTENED', 'MISSED', 'UNREPORTED', 'UNKNOWN')}
         rows.append([f'<a href="{e(week["source_url"])}">{week["week"]}</a>', e(week['status']),
             amount(week['original_approved_m']), amount(week['approved_m']), amount(week['completed_m']), amount(week['known_completed_m']),
             e(week['coverage']), e(week['chronology']),
             '<br>'.join(f'{key.lower()}: {value}' for key, value in counts.items()) if week['closeout_id'] else 'No explicit closeout',
             e(', '.join(week['exclusions']) or 'None')])
-    body += '<h2>Weekly evidence and chronology</h2><p>Tables scroll horizontally on narrow screens. Focus a table and use the arrow keys, or swipe, to inspect every column.</p>' + table(['Week and audit', 'State', 'Original target', 'Current target', 'Actual', 'Known subtotal', 'Coverage', 'Chronology', 'Session outcomes', 'Aggregate exclusions'], rows, 'Weekly coaching evidence')
+    body += '<h2>Weekly evidence and chronology</h2><p>Tables scroll horizontally on narrow screens. Focus a table and use the arrow keys, or swipe, to inspect every column. Frozen totals remain readable when newer identity evidence excludes them from rates. Session counts use distinct prescription lineages; conflicting links remain unknown.</p>' + table(['Week and audit', 'State', 'Original target', 'Current target', 'Frozen actual', 'Frozen known subtotal', 'Coverage', 'Chronology', 'Distinct session outcomes', 'Aggregate exclusions'], rows, 'Weekly coaching evidence')
     body += '<h2>Outcomes separated by chronology</h2>' + table(['Chronology', 'Closed / selected weeks', 'Completed / approved metres', 'Missed / reported sessions'], [
         [e(row['chronology']), f'{row["closed_weeks"]} / {row["weeks"]}', measure(row['distance_adherence']), measure(row['explicitly_missed'])]
         for row in result['outcome_strata']], 'Outcome chronology groups')
@@ -117,7 +145,7 @@ def content(result):
     body += '<h2>Comparable benchmark and race performance</h2><p>' + e(adaptation['methods']['benchmarks']) + '</p>'
     body += comparable(adaptation['benchmark_series'], 'Comparable performance', 'seconds')
     body += '<p>Explicit race links alone do not establish comparable, verified performance.</p>'
-    body += table(['Race source', 'Distance', 'Elapsed seconds', 'Observed at'], [[f'<a href="{e(r["source_url"])}">Run {r["activity_id"]}</a>', amount(r['distance_m']), e(r['elapsed_seconds']) if r['elapsed_seconds'] is not None else 'Unknown', e(r['observed_at'])] for r in adaptation['recorded_races']], 'Linked race observations')
+    body += table(['Race link source', 'Distance', 'Elapsed seconds', 'Observed at', 'Accounting relation'], [[f'<a href="{e(r["source_url"])}">Run {r["activity_id"]}</a>', amount(r['distance_m']), e(r['elapsed_seconds']) if r['elapsed_seconds'] is not None else 'Unknown', e(r['observed_at']), e(r['accounting_status'])] for r in adaptation['recorded_races']], 'Linked race observations')
     body += '<h2>Fitness estimate stability</h2><p>' + e(adaptation['methods']['fitness']) + '</p>'
     body += comparable(adaptation['fitness_stability'], 'Fitness estimate stability', 'm/s')
     body += '<h2>Reported difficulty, fatigue and soreness</h2><p>' + e(adaptation['methods']['subjective']) + '</p>'
@@ -131,9 +159,10 @@ def content(result):
         ('Assessed scheduling candidates', result['candidate_observations']), ('Deliberate warning decisions', result['warning_decisions']),
         ('Distinct flagged session evidence', result['flagged_sessions']), ('Available feedback and missingness', adaptation['feedback_reports']),
         ('Recorded date rearrangements', result['rearrangements']),
+        ('Session lineage reconciliation', [{'week': w['week'], 'source_url': w['source_url'], 'raw_sessions': w['sessions'], 'distinct_observations': w['session_observations']} for w in result['weeks'] if w['closeout_id']]),
         ('Target selections, committed overrides and rejections', result['target_decisions']),
         ('Performance exclusions', adaptation['exclusions'])]:
-        body += detail(label, evidence)
+        body += evidence_detail(label, evidence)
     return body + '</section>'
 
 

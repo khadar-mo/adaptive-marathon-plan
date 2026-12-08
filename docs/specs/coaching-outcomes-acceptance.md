@@ -17,6 +17,9 @@ Future knowledge cutoffs and invalid ranges are rejected. The page, source links
 The JSON routes accept `from_week`, `to_week`, `as_of`; their returned range,
 `knowledge_as_of` and `report_hash` identify the reproducible view. Tables remain
 readable by horizontal scrolling, including focus and arrow-key navigation.
+Expand an evidence row and follow **Inspect source** to its exact decision. A
+comparable performance links to a frozen observation page with elapsed time,
+protocol and qualification, plus the supporting workout and exact observation JSON.
 
 ## Meaning of the measures
 
@@ -24,17 +27,17 @@ readable by horizontal scrolling, including focus and arrow-key navigation.
 |---|---|
 | Distance adherence | Sum of completed integer metres / approved metres in explicitly closed weeks with authoritative actual totals. Incomplete and unclosed weeks are excluded with reasons; known subtotals remain visible. A zero approved denominator is undefined, not 0% or 100%. |
 | Closed weeks | Explicit closeouts / approved weeks that ended by the cutoff. An unclosed week is not a missed week. |
-| Changed weeks | Weeks with an actual approved-target or stored session-prescription change / approved weeks. Initial publication, unchanged refresh, mere relinking and closeout corrections are not changes. Proposed allocations are included and carry their activation/decision state. |
+| Changed weeks | Weeks with an actual approved-target or stored session-prescription change / approved weeks. Includes duration, priority and explicit role changes. Initial publication, unchanged refresh, mere relinking and closeout corrections are not changes. Proposed allocations are included and carry their activation/decision state. |
 | Target alternatives/overrides | Distinct committed approvals of documented P1/P2 runner-entered alternatives or explicit USER_EDIT replacements / distinct explicit target approvals. Raw options, reason, actor and approval are retained. Rejected targets and standing-policy applications are separate; no unrecorded intent or safety override is inferred. |
 | Warning decisions | Approved weeks with an explicit warning acknowledgement / approved weeks. Specific module approvals retain their exact warning IDs. Ordinary target approval or viewing a page is not acknowledgement. |
 | Conflicts | Distinct P4 candidates recorded CONFLICT or IMPOSSIBLE / candidates with an assessed FEASIBLE, CONFLICT or IMPOSSIBLE result. Uncertain feasibility and P0's unscheduled placeholder are not assessed failures. |
 | Distance reconciliation | Failed exact remaining-metre equalities / FEASIBLE candidates with known target, actual and allocated metres. |
 | Session spikes | Distinct week + stored session ancestry with a SESSION_DISTANCE_REVIEW flag / such session lineages with calculable preceding history. Unknown history is excluded; repeat approval/retry is not another spike. Flags without proven ancestry remain inspectable outside the rate. |
-| Missed sessions | Explicit MISSED / reported closed-session outcomes. UNREPORTED remains unknown. |
-| Rearranged sessions | Distinct stored session lineages with a recorded London-date change / dated lineages with complete ancestry. Previous/current versions and activation state are retained. Proposals are included. This is separate from linked completion on a date different from its chosen prescription. |
+| Missed sessions | Explicit MISSED / reported independent closed-session lineages. The latest direct descendant counts once; superseded raw rows remain inspectable. UNREPORTED, ambiguous ancestry and conflicting actual links remain unknown. |
+| Rearranged sessions | Distinct stored session lineages with a recorded London-date change / dated lineages with complete ancestry. The nearest earlier dated ancestor is compared through intervening unplaced revisions, which remain explicit. Previous/current versions and activation state are retained. Proposals are included. This is separate from linked completion on a date different from its chosen prescription. |
 | Long/principal completion | COMPLETED / reported outcomes with the stored LONG_RUN or PRIMARY_QUALITY role. No role is inferred from generic quality categories. Shortened, missed and unreported remain distinct; completion is not proof of the intended intensity. |
 | Comparable performance | One latest frozen qualified whole-workout observation per recorded workout identity. Separate groups use distance, category, protocol and rest/control declarations; the report shows N, first/last/range/difference and sources. A race link alone does not qualify performance. |
-| Fitness stability | Latest saved snapshot per event-cutoff week and configuration; separate model code, lookback and snapshot kind. CS values and flags are saved unvalidated candidates, not newly fitted or measured physiology. |
+| Fitness stability | Latest saved G5 capture or G6-embedded state per event-cutoff week and configuration; separate model code, lookback and snapshot kind. Matching saved CS evidence and estimator inputs retain both sources and count once. CS values and flags are saved unvalidated candidates, not newly fitted or measured physiology. |
 | Subjective response | Latest known report revision, then latest reported rating per independent workout/preweek, source, metric and scale. RPE, fatigue and soreness remain separate. Accepted-workout or selected-week denominators expose absent ratings. An explicit missing report is not observed feedback. |
 | Computation time | Original recorded enclosing computation/write transactions, deduplicated by transaction ID. Missing legacy timing stays unknown; no retrospective runtime is substituted. |
 
@@ -42,9 +45,13 @@ Weekly and aggregate results distinguish prospective, mixed, retrospective or
 unestablished chronology using the frozen P7 target/session/acquisition evidence.
 Combined rates are labelled and separate chronology strata expose their own
 numerators/denominators. Strength and explicitly linked races are outside training
-metres. Original closeout rows remain unchanged. If later frozen identity evidence
-proves that selected closed weeks overlap one workout, those weeks are excluded
-from distance aggregation instead of counting it twice.
+metres according to the link recorded with the selected plan or closeout. Applicable
+as-of taper-policy race links also appear without requiring planner refresh; their
+relation to the selected accounting is explicit. Original closeout rows remain
+unchanged. If later frozen identity evidence proves that selected closed rows
+overlap one workout within or across weeks, affected weeks are excluded from
+distance aggregation and affected session outcomes remain unknown. The report does
+not invent a corrected authoritative amount from ambiguous old rows.
 
 Only evidence stored by the knowledge cutoff is selected. A later accepted source
 or identity correction can change current performance selection but not an older
@@ -96,11 +103,24 @@ Independent numerical examples:
   form their own groups.
 - Explicit race linkage yields **52,195/40,000 training metres** and a separately
   displayed 42,195 m race. No verified-race benchmark is invented by that link.
+- A direct shorter successor completed after an older MISSED or implicit UNREPORTED
+  row gives **0/1 missed** and two unrelated unknown sessions, not two observations
+  of the revised session. Distinct actual workouts on the same lineage are flagged
+  as conflicting and excluded from session rates.
+- A later public donor merge joins two closed 5,001/5,000 m recordings. The frozen
+  **10,001 m** remains visible; current aggregate distance is excluded and the two
+  affected long-run outcomes are unknown. The earlier cutoff stays 10,001 m and 2/2.
+- Two public **Save fitness snapshot** captures produce two weekly G5 CS observations
+  per matching window. A G6 snapshot with the same estimator evidence adds a source,
+  not a third observation. Exact frozen observation links show the qualified 1 km,
+  301-second trial's protocol and qualification ID.
+- A taper-policy race link appears immediately with no plan, an open plan or a closed
+  plan. A subsequent refresh deduplicates the race; a closed plan's totals are unchanged.
 
 Focused verification command (Chrome available on PATH):
 
 ```sh
-python -m pytest -q tests/test_coaching_outcomes.py tests/test_coaching_observations.py tests/test_coaching_outcomes_browser.py tests/test_outcomes_browser.py tests/test_plan_audit.py
+python -m pytest -q tests/test_coaching_outcomes.py tests/test_coaching_observations.py tests/test_coaching_review.py tests/test_coaching_outcomes_browser.py tests/test_outcomes_browser.py tests/test_plan_audit.py
 ```
 
 The new empty-report test run against an immutable `5ec5559` source archive fails

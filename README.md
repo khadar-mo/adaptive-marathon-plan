@@ -680,9 +680,15 @@ committed target alternatives, warning decisions, scheduling conflicts, session
 spikes and date rearrangements with their actual denominators and source links.
 Only explicitly closed weeks with authoritative actual totals enter distance
 adherence. Unreported sessions, missing coverage or missing feedback remain unknown.
+Session revisions follow their recorded ancestry and count once. Conflicting links
+or later duplicate-workout evidence are excluded from affected rates; the frozen
+closeout values remain visible. Expand an evidence row to follow its exact source.
 Prospective, mixed and reconstructed outcomes appear separately. Benchmark/race,
 fitness-estimate and subjective observations are grouped by comparable recorded
 methods or scales; differences do not establish that coaching caused improvement.
+Fitness history includes **Save fitness snapshot** captures and G6 snapshots. A
+race linked in taper settings is visible immediately; a later link does not rewrite
+the selected closeout's training totals.
 
 `GET /api/coaching-outcomes` and `/api/coaching-outcomes/export` accept
 `from_week`, `to_week` and `as_of`. Keep all three returned values to reproduce
