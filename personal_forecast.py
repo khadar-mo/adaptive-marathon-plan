@@ -119,10 +119,19 @@ def enroll(store, identity, *, snapshot_id, benchmark, scheduled_start, goal_ver
         seq = db.execute("SELECT rowid FROM fm_predictions WHERE id=?", (prediction["id"],)).fetchone()[0]
         if seq <= last_row or prediction["created_at"] <= stage["created_at"]:
             raise ValueError("Register a new forecast after the start of this phase and before its workout.")
-        if not method.within_horizon(prediction["forecast_horizon_seconds"], config):
+        evidence_horizon = validation.clock_seconds(request["scheduled_start"], prediction["event_cutoff"])
+        if not all(method.within_horizon(h, config) for h in (prediction["forecast_horizon_seconds"], evidence_horizon)):
             raise ValueError("The scheduled start is outside the protocol's forecast horizon.")
+        issued = None
+        if qualification:
+            point = prediction["methods"][config["method"]]["predicted_seconds"]
+            if point is not None and prediction["methods"]["LAST_COMPARABLE"]["predicted_seconds"] is not None:
+                band = method.interval(point, calibration["interval"]["width_s"])
+                if Fraction(band["lower_seconds"]) > 0:
+                    issued = {"point_s": point, **band, "method": config["method"],
+                              "calibration_id": calibration["id"], "verification_id": qualification["id"]}
         case = {**request, "prediction_id": prediction["id"], "created_at": prediction["created_at"], "phase": phase,
-                "phase_record_id": stage["id"], "source_observation_id": source}
+                "phase_record_id": stage["id"], "source_observation_id": source, "issued_estimate": issued}
         db.execute("INSERT INTO personal_forecast_cases VALUES(?,?,?,?,?)",
                    (prediction["id"], key, identity, case["created_at"], wi.encoded(case)))
         return case
@@ -150,7 +159,8 @@ def observed_case(prediction, evaluation, config, groups):
         reasons.append("OUTCOME_CATEGORY_OR_REST_EVIDENCE_MISMATCH")
     if method.london_day(evaluation["workout_start"]) != method.london_day(prediction["scheduled_start"]):
         reasons.append("DIFFERENT_SCHEDULED_WORKOUT_DATE")
-    if not method.within_horizon(evaluation["actual_horizon_seconds"], config):
+    evidence_horizon = validation.clock_seconds(evaluation["workout_start"], prediction["event_cutoff"])
+    if not all(method.within_horizon(h, config) for h in (evaluation["actual_horizon_seconds"], evidence_horizon)):
         reasons.append("ACTUAL_HORIZON_OUTSIDE_PROTOCOL")
     token_sets = [tokens for tokens, _ in groups]
     tokens = validation.expand(evaluation["outcome_workout_tokens"], token_sets)
@@ -164,6 +174,24 @@ def observed_case(prediction, evaluation, config, groups):
     return {**state, "observed_s": evaluation["observed_seconds"], "evaluation_id": evaluation["id"],
             "evaluated_at": evaluation["created_at"], "workout_tokens": sorted(tokens),
             "reasons": sorted(set(reasons)), "status": "EXCLUDED" if reasons else "ELIGIBLE"}
+
+
+def current_outcome(db, e, at):
+    """Check dated decisions that may arrive before the scheduled G6 reevaluation."""
+    obs = e["outcome"]
+    ref = obs["ref"]
+    for table, expected in (("canonical_selections", obs["canonical_version_id"]), ("effort_selections", ref["version_id"])):
+        row = db.execute(f"SELECT version_id FROM {table} WHERE activity_id=? AND selected_at<=? ORDER BY id DESC LIMIT 1",
+                         (ref["activity_id"], at)).fetchone()
+        if row and row[0] != expected:
+            return False
+    context = db.execute("""SELECT id FROM effort_contexts WHERE version_id=? AND candidate_id=? AND known_at<=?
+        ORDER BY rowid DESC LIMIT 1""", (ref["version_id"], ref["candidate_id"], at)).fetchone()
+    if context and context[0] != obs["provenance"]["qualification"].get("context_id"):
+        return False
+    decision = db.execute("""SELECT action FROM effort_reviews WHERE version_id=? AND candidate_id=? AND created_at<=?
+        AND action!='annotate' ORDER BY id DESC LIMIT 1""", (ref["version_id"], ref["candidate_id"], at)).fetchone()
+    return not decision or decision[0] != "reject"
 
 
 def cases(db, protocol, at):
@@ -182,6 +210,10 @@ def cases(db, protocol, at):
         case = json.loads(record["payload"])
         evaluation = fitness.unpack(record["observed"]) if record["observed"] else None
         evidence = observed_case(fitness.unpack(record["forecast"]), evaluation, protocol["config"], groups)
+        if evaluation and evidence["status"] == "ELIGIBLE" and not current_outcome(db, evaluation, at):
+            evidence.update(status="EXCLUDED", reasons=["OUTCOME_EVIDENCE_CHANGED"])
+        if case["phase"] == "APPLICATION" and not case["issued_estimate"] and evidence["point_s"] and evidence["baseline_s"]:
+            evidence.update(status="EXCLUDED", reasons=[*evidence["reasons"], "INTERVAL_REACHES_NONPOSITIVE_TIME"])
         result.append({**case, **evidence})
     # Each independent workout counts once. Earlier phases take priority; within
     # a phase the first outcome known wins. Later aliases expose duplicates.
@@ -219,7 +251,7 @@ NEXT = {
 }
 
 
-def report_in_db(db, at, identity=None):
+def report_in_db(db, at, identity=None, *, check_installed=True):
     history = protocols(db, at)
     choices = [{k: p[k] for k in ("id", "created_at")} | {"name": p["config"]["name"]} for p in history]
     if not history and not identity:
@@ -241,7 +273,7 @@ def report_in_db(db, at, identity=None):
     }
     if selected != history[0]:
         status = "SUPERSEDED"
-    elif not method.supported(selected["recipe"]) or any(lock and not evidence_current(lock, rows) for lock in (cal, ver)):
+    elif (check_installed and not method.supported(selected["recipe"])) or any(lock and not evidence_current(lock, rows) for lock in (cal, ver)):
         status = "STALE"
     elif cal and Fraction(width) == 0:
         status = "DEGENERATE_INTERVAL"
@@ -257,7 +289,7 @@ def report_in_db(db, at, identity=None):
 
 def read(store, *, protocol_id=None, as_of=None):
     with store.history() as db:
-        return report_in_db(db, cutoff(as_of), protocol_id)
+        return report_in_db(db, cutoff(as_of), protocol_id, check_installed=as_of is None)
 
 
 def lock_phase(store, identity, phase):
@@ -290,7 +322,20 @@ def lock_phase(store, identity, phase):
         return value
 
 
-def for_goal(db, goal, snapshot_id, at):
+def goal_snapshot(db, goal, at):
+    registered = protocols(db, at)
+    if not registered:
+        return None
+    rows = db.execute("""SELECT payload FROM personal_forecast_cases
+        WHERE protocol_id=? AND created_at<=? ORDER BY rowid DESC""", (registered[0]["id"], at))
+    for row in rows:
+        case = json.loads(row[0])
+        if case["goal_version"] == goal["version_id"] and case["phase"] == "APPLICATION":
+            return case["snapshot_id"]
+    return None
+
+
+def for_goal(db, goal, snapshot_id, at, *, check_installed=True):
     """An immutable G6 point can only acquire a separately evidenced goal projection at enrollment."""
     current = protocols(db, at)
     if not current:
@@ -307,21 +352,19 @@ def for_goal(db, goal, snapshot_id, at):
         race_day = wi.stamp(p["scheduled_start"]).astimezone(ZoneInfo(goal["timezone"])).date().isoformat()
         if Fraction(p["distance_m"]) != 42195 or race_day != goal["race_local_date"]:
             continue
-        report = report_in_db(db, at, identity)
+        report = report_in_db(db, at, identity, check_installed=check_installed)
         ver = report["verification"]
-        if report["status"] != "PASSED" or case["phase_record_id"] != ver["id"]:
+        current_case = next(c for c in report["cases"] if c["prediction_id"] == p["id"])
+        if report["status"] != "PASSED" or current_case["status"] == "EXCLUDED" or case["phase_record_id"] != ver["id"]:
             return None
-        method_name = current[0]["config"]["method"]
-        point = p["methods"][method_name]["predicted_seconds"]
-        if point is None or p["methods"]["LAST_COMPARABLE"]["predicted_seconds"] is None:
+        issued = case["issued_estimate"]
+        if not issued:
             return None
         cal = report["calibration"]
-        band = method.interval(point, cal["interval"]["width_s"])
-        if Fraction(band["lower_seconds"]) <= 0:
-            return None
-        return {**p, "qualified_predicted_seconds": point, "personal_validity": "VALIDATED",
+        band = {field: issued[field] for field in ("lower_seconds", "upper_seconds")}
+        return {**p, "qualified_predicted_seconds": issued["point_s"], "personal_validity": "VALIDATED",
                 "predictor_qualification": {"status": "PERSONALLY_EVALUATED", "model_version": p["model_version"],
-                    "evaluation_version": method.VERSION, "method": method_name, "snapshot_id": snapshot_id,
+                    "evaluation_version": ver["version"], "method": issued["method"], "snapshot_id": snapshot_id,
                     "goal_version": goal["version_id"], "protocol_id": identity, "calibration_id": cal["id"],
                     "validation_record_id": ver["id"], "verified_at": ver["created_at"], "metrics": ver["metrics"]},
                 "prediction_interval": {"status": "CALIBRATED", **band, **cal["interval"]}}

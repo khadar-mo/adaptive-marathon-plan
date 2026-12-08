@@ -32,7 +32,7 @@ def calculate(goal, snapshot, prediction=None):
         usable_interval = all(v.is_finite() for v in (lower, point, upper)) and 0 < lower <= point <= upper
     except (InvalidOperation, ValueError, TypeError):
         usable_interval = False
-    scoped_receipt = bool(prediction and qualification.get("evaluation_version") == personal_forecast.method.VERSION
+    scoped_receipt = bool(prediction and qualification.get("evaluation_version") == "prospective-absolute-residual-v1"
                           and qualification.get("snapshot_id") == prediction.get("snapshot_id")
                           and qualification.get("goal_version") == goal["version_id"]
                           and qualification.get("calibration_id") and qualification.get("protocol_id"))
@@ -59,6 +59,7 @@ def calculate(goal, snapshot, prediction=None):
 
 
 def in_db(db, *, snapshot_id=None, goal_version=None, at=None):
+    check_installed = at is None
     at = wi.utc(at or availability.now())
     if wi.stamp(at) > wi.stamp(availability.now()):
         raise ValueError("A historical goal-evidence cutoff cannot be in the future.")
@@ -66,6 +67,7 @@ def in_db(db, *, snapshot_id=None, goal_version=None, at=None):
     if goal is None:
         raise KeyError("Goal revision not found at this cutoff.")
     row = None
+    snapshot_id = snapshot_id or personal_forecast.goal_snapshot(db, goal, at)
     if snapshot_id:
         row = fm_snapshots.get_row(db, snapshot_id)
         if wi.stamp(row["created_at"]) > wi.stamp(at) or wi.stamp(row["knowledge_cutoff"]) > wi.stamp(at):
@@ -76,9 +78,11 @@ def in_db(db, *, snapshot_id=None, goal_version=None, at=None):
     prediction = None
     if row and wi.table(db, "fm_predictions"):
         values = [fitness.unpack(r[0]) for r in db.execute("SELECT payload FROM fm_predictions WHERE created_at<=? ORDER BY created_at DESC,rowid DESC", (at,))]
-        prediction = next((p for p in values if p["snapshot_id"] == row["id"] and Decimal(p["distance_m"]) == Decimal(42195)), None)
+        prediction = next((p for p in values if p["snapshot_id"] == row["id"] and p["kind"] == "PROSPECTIVE"
+            and Decimal(p["distance_m"]) == Decimal(42195)
+            and wi.stamp(p["scheduled_start"]).astimezone(ZoneInfo(goal["timezone"])).date().isoformat() == goal["race_local_date"]), None)
     if row:
-        projection = personal_forecast.for_goal(db, goal, row["id"], at)
+        projection = personal_forecast.for_goal(db, goal, row["id"], at, check_installed=check_installed)
         prediction = projection or prediction
     result = calculate(goal, snapshot, prediction)
     result.update(snapshot=fm_snapshots.header(row) if row else None, viewed_at=at,

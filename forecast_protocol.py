@@ -121,7 +121,7 @@ def london_day(timestamp):
 def seconds(value):
     """All interval endpoints are sums of finite decimals, so division here terminates."""
     with localcontext() as ctx:
-        ctx.prec = len(str(abs(value.numerator))) + len(str(value.denominator)) + 5
+        ctx.prec = len(str(abs(value.numerator))) + value.denominator.bit_length() + 1
         return format(Decimal(value.numerator) / Decimal(value.denominator), "f")
 
 

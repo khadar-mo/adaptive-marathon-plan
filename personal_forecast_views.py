@@ -81,7 +81,7 @@ def page(state, snapshots, goal, as_of):
             body += form(base + "/verification", "phase", "<legend>Verification complete</legend>", "Record verification result")
     if options and editable:
         body += '<h2>' + ("Replace evaluation protocol" if protocol else "Register an evaluation protocol") + '</h2>'
-        body += '<p>The snapshot fixes the model, configuration and evidence availability. Enter your own error and coverage criteria. A replacement starts with new prospective benchmarks.</p>'
+        body += '<p>The snapshot fixes the model, configuration and evidence availability. The horizon applies from both snapshot cutoff and forecast registration to the scheduled and actual start. Enter your own error and coverage criteria. A replacement starts with new prospective benchmarks.</p>'
         body += protocol_form(protocol, options)
     elif not options and editable:
         body += '<p><a href="/validation">Create the reference as-known snapshot</a>.</p>'
