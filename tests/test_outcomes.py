@@ -1,11 +1,15 @@
 """P7 public ingress/closeout/replay regressions, using only synthetic FITs."""
 import json
+from datetime import datetime
 
 import pytest
 
 from test_imports import history, server
 from test_planner import WEEK, BASE, inputs, proposal, event, approve, capture
 from test_workload import coverage
+from test_workout_candidates import ingest
+from test_fitness import steady
+from demo_recordings import convert_datetime_to_timestamp
 
 pytestmark = pytest.mark.anyio
 API = "/api/outcomes/weeks/" + WEEK
@@ -18,7 +22,11 @@ def anyio_backend():
 
 
 async def setup(client, complete=True):
-    snapshot = await inputs(client, distances=(7999.5, 2500.5), complete=False)
+    files = [(f"closeout-{index}.fit", steady(index, distance=distance, elapsed=3600,
+        start=convert_datetime_to_timestamp(datetime.fromisoformat(f"2026-10-{26 + index}T10:00:00+00:00"))))
+        for index, distance in enumerate((7999.5, 2500.5))]
+    await ingest(client, *files)
+    snapshot = await capture(client)
     plan = await approve(client, await event(client, proposal(snapshot)))
     plan = await event(client, {"action": "EDIT_SESSIONS", "request_id": "sessions", "expected_revision": plan["version_id"],
         "actor": "Synthetic runner", "reason": "Exact original prescriptions", "snapshot_id": snapshot["id"],
@@ -30,10 +38,12 @@ async def setup(client, complete=True):
         response = await client.post("/api/workload/import", files={"file": ("census.json", json.dumps(raw), "application/json")})
         assert response.status_code == 200, response.text
     actual = await capture(client, as_of="2026-11-02T00:00:00Z")
+    accepted = (await client.get("/api/snapshots/" + actual["id"] + "/planner")).json()["actuals"]
+    first_actual = min(accepted, key=lambda a: a["start_utc"])["activity_id"]
     body = {"request_id": "close", "expected_revision": plan["version_id"], "expected_closeout": None,
         "plan_revision": plan["version_id"], "snapshot_id": actual["id"], "actor": "Synthetic runner",
         "reason": "Explicitly close reported outcomes", "confirm": True,
-        "entries": [{"session_id": "short", "outcome": "SHORTENED", "actual_activity_id": 1},
+        "entries": [{"session_id": "short", "outcome": "SHORTENED", "actual_activity_id": first_actual},
                     {"session_id": "missed", "outcome": "MISSED"}], "note": "\nOriginal notes\r\nExact breaks\n"}
     return plan, actual, body
 
@@ -107,3 +117,19 @@ async def test_closeout_rejects_duplicate_links_wrong_prescription_and_premature
         assert (await client.get(API)).json()["current"] is None
         assert (await client.get(BASE)).json()["current"] == plan
         assert (await client.post(API, json=body)).status_code == 200
+
+
+async def test_earlier_session_anchor_cannot_restore_superseded_target(history):
+    async with server() as client:
+        original, snapshot, body = await setup(client)
+        pending = await event(client, proposal(snapshot, request_id="revised-target", expected_revision=original["version_id"],
+            cause_code="USER_EDIT", options=[{"option_id":"manual", "label":"Explicit lower target", "target_m":30000}]))
+        current = await approve(client, pending, request_id="lower-target-consent")
+        response = await client.post(API, json={**body, "expected_revision": current["version_id"]})
+        assert response.status_code == 200, response.text
+        closed = response.json()["record"]
+        assert closed["prescription_revision"] == original["version_id"]
+        assert closed["current_prescription_revision"] == current["version_id"]
+        assert (closed["original_approved_m"], closed["active_approved_m"], closed["shortfall_m"]) == (80000,30000,19499)
+        assert response.json()["planner_revision"]["active_approved_m"] == 30000
+        assert (await client.get(AUDIT + "/replay")).json()["status"] == "IDENTICAL"

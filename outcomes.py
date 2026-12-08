@@ -24,6 +24,7 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS outcome_closeouts (
 
 class Entry(availability.Input):
     session_id: str = Field(min_length=1, max_length=100)
+    plan_revision: planner.Hash | None = None
     outcome: Literal["COMPLETED", "SHORTENED", "MISSED", "UNREPORTED"]
     actual_activity_id: int | None = Field(None, ge=1, le=2**63 - 1)
     note: str | None = Field(None, max_length=8000)
@@ -56,14 +57,19 @@ def version(db, week, identity):
 
 def calculate(inputs, submitted, previous, at):
     plan, account = inputs["prescription"], inputs["accounting"]
+    authority = inputs["closing_prescription"]
     submitted = Submission.model_validate(submitted).model_dump(mode="json")
-    entries = {e["session_id"]: e for e in submitted["entries"]}
-    if len(entries) != len(submitted["entries"]) or set(entries) - {s["session_id"] for s in plan["sessions"]}:
-        raise ValueError("Each entry must identify one unique session in the exact prescribed revision.")
-    actuals = {a["activity_id"]: a for a in account["actuals"]}
+    entries = {(e["plan_revision"] or plan["version_id"], e["session_id"]): e for e in submitted["entries"]}
+    prescribed = {(p["version_id"], s["session_id"]): s for p in inputs["prescriptions"] for s in p["sessions"]}
+    if len(entries) != len(submitted["entries"]) or set(entries) - prescribed.keys():
+        raise ValueError("Each entry must identify one unique session in an exact prescribed revision of this week.")
+    actuals = {member: a for a in account["actuals"] for member in a["identity"]["member_ids"]}
     used, sessions = set(), []
-    for session in plan["sessions"]:
-        entry = entries.get(session["session_id"], {"session_id": session["session_id"], "outcome": "UNREPORTED", "actual_activity_id": None, "note": None})
+    keys = [(plan["version_id"], s["session_id"]) for s in plan["sessions"]]
+    keys += [key for key in entries if key not in keys]
+    for anchor, session_id in keys:
+        session = prescribed[anchor, session_id]
+        entry = entries.get((anchor, session_id), {"session_id": session_id, "outcome": "UNREPORTED", "actual_activity_id": None, "note": None})
         actual = actuals.get(entry["actual_activity_id"])
         if entry["actual_activity_id"] is not None:
             if actual is None:
@@ -77,18 +83,22 @@ def calculate(inputs, submitted, previous, at):
                 raise ValueError("An unknown measured distance cannot establish completed/shortened distance; leave the session unreported.")
             if (entry["outcome"] == "SHORTENED") != (distance < session["distance_m"]):
                 raise ValueError("A shorter actual must be recorded as SHORTENED; COMPLETED requires at least the prescribed distance.")
-        if session.get("actual_activity_id") is not None and entry["actual_activity_id"] != session["actual_activity_id"]:
+        if session.get("actual_activity_id") is not None and (actual is None or session["actual_activity_id"] not in actual["identity"]["member_ids"]):
             raise ValueError("Retain the prescription's existing immutable actual link.")
-        sessions.append({**entry, "week": plan["week"], "plan_revision": plan["version_id"],
+        sessions.append({**entry, "week": plan["week"], "plan_revision": anchor,
+            "requested_actual_activity_id": entry["actual_activity_id"],
+            "actual_activity_id": actual["activity_id"] if actual else None,
+            "identity_basis": "SELECTED_SNAPSHOT_IDENTITY_GROUP" if actual else None,
             "session_version": session["version_id"], "prescription": session,
             "actual": actual, "actual_m": actual["distance_m"] if actual else None,
             "snapshot_id": inputs["snapshot"]["header"]["id"], "linked_at": at,
             "actor": submitted["actor"], "reason": submitted["reason"]})
     completed = account["completed_m"]
-    target = plan["active_approved_m"]
+    target = authority["active_approved_m"]
     record = {"schema_version": VERSION, "week": plan["week"], "revision": previous["revision"] + 1 if previous else 1,
         "previous_id": previous["version_id"] if previous else None, "created_at": at, "submitted": submitted,
-        "prescription_revision": plan["version_id"], "original_approved_m": plan["original_approved_m"],
+        "prescription_revision": plan["version_id"], "current_prescription_revision": authority["version_id"],
+        "original_approved_m": authority["original_approved_m"],
         "active_approved_m": target, "snapshot_id": inputs["snapshot"]["header"]["id"],
         "snapshot": {k: inputs["snapshot"][k] for k in ("header", "adapter_version", "lineage", "configuration", "validation", "freshness")},
         "sessions": sessions, "accounting": account, "completed_m": completed,
@@ -141,12 +151,21 @@ def save(store, week, raw):
         prior, previous = planner.current(db, week), current(db, week)
         if not prior or prior["version_id"] != event.expected_revision or event.expected_closeout != (previous["version_id"] if previous else None):
             raise planner.Conflict("The plan or closeout changed. Reload before recording this outcome.")
-        anchor = previous["prescription_revision"] if previous else prior["version_id"]
+        anchor = previous["prescription_revision"] if previous else event.plan_revision
         if event.plan_revision != anchor:
-            raise planner.Conflict("Use the current prescription for first closeout and that original exact prescription for corrections.")
+            raise planner.Conflict("A correction must retain the original closeout's selected prescription.")
         plan = planner.version(db, week, anchor)
-        if plan["active_approved_m"] is None:
+        if not plan or plan["status"] == "COMPLETED":
+            raise planner.Conflict("Select an exact nonclosed prescription from this week; current approval authority remains separate.")
+        authority = planner.version(db, week, previous["current_prescription_revision"]) if previous else prior
+        if plan["active_approved_m"] is None or authority["active_approved_m"] is None:
             raise ValueError("Closeout requires an explicitly approved weekly target.")
+        prescriptions = [plan]
+        for identity in dict.fromkeys(e.plan_revision for e in event.entries if e.plan_revision and e.plan_revision != anchor):
+            selected = planner.version(db, week, identity)
+            if not selected or selected["status"] == "COMPLETED" or selected["active_approved_m"] is None or selected["revision"] > authority["revision"]:
+                raise planner.Conflict("Session references must be approved prescriptions from this same week before closeout.")
+            prescriptions.append(selected)
         at = wi.utc(availability.now())
         snapshot = planner_snapshot.accepted(db, event.snapshot_id, at)
         account = taper.race_accounting(db, snapshot, week, at)
@@ -160,7 +179,8 @@ def save(store, week, raw):
         bundle = fitness.unpack(fm_snapshots.get_row(db, event.snapshot_id)["inputs"])
         contexts = planner_refresh.context_for_week(bundle["g5"]["context_records"], snapshot["planner"]["actuals"], week)
         _, _, start, _ = availability.week_bounds(week)
-        inputs = {"prescription": plan, "snapshot": snapshot, "accounting": account,
+        inputs = {"prescription": plan, "closing_prescription": authority, "prescriptions": prescriptions,
+            "snapshot": snapshot, "accounting": account,
             "feedback": [r for r in contexts if r["kind"] != "strength"],
             "strength": [r for r in contexts if r["kind"] == "strength"],
             "benchmarks": [o for o in bundle["observations"] if o["ref"]["activity_id"] in {a["activity_id"] for a in account["actuals"] + account.get("race_actuals", [])}],

@@ -519,6 +519,8 @@ def date_evidence(store, week, identity, proposed_date):
 
 def collect(db, week, event, at):
     plan = planner.current(db, week)
+    if plan and plan["status"] == "COMPLETED":
+        raise planner.Conflict("This week is closed. Its workout prescription is immutable; use an explicit closeout correction.")
     if plan is None or plan["version_id"] != event.expected_revision:
         raise planner.Conflict("The approved plan changed or is unavailable. Reopen the current week before selecting workouts.")
     row = db.execute("SELECT inputs FROM planner_revisions WHERE id=?", (plan["version_id"],)).fetchone()

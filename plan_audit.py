@@ -34,6 +34,31 @@ def _known(value, cutoff, fallback=None):
     return clock is not None and wi.stamp(clock) <= wi.stamp(cutoff)
 
 
+def _snapshot_refs(value):
+    if isinstance(value, dict):
+        return {v for k, v in value.items() if k == "snapshot_id" and isinstance(v, str)} | set().union(*(_snapshot_refs(v) for v in value.values()))
+    if isinstance(value, list):
+        return set().union(*(_snapshot_refs(v) for v in value))
+    return set()
+
+
+def evaluation_audit(prediction, evaluation):
+    """Supplement G6's saved qualification without rewriting it or claiming causality."""
+    reasons = list(evaluation["reasons"])
+    known = [s["first_source_evidence"]["known_at"] for s in evaluation.get("outcome_source_group", {}).get("sources", [])
+             if s.get("kind") in ("fit", "original") and s.get("first_source_evidence", {}).get("known_at")]
+    if prediction["kind"] == "PROSPECTIVE":
+        if not known:
+            reasons.append("OUTCOME_ACQUISITION_NOT_ESTABLISHED")
+        elif wi.stamp(prediction["created_at"]) >= min(wi.stamp(t) for t in known):
+            reasons.append("FORECAST_NOT_FROZEN_BEFORE_OUTCOME_ACQUISITION")
+    return {"evaluation_id": evaluation["id"], "prediction_id": prediction["id"], "kind": prediction["kind"],
+            "status": "QUALIFIED" if evaluation["status"] == "QUALIFIED" and not reasons else "EXCLUDED",
+            "reasons": sorted(set(reasons)), "first_recorded_outcome_acquisition": min(known) if known else None,
+            "basis": "Saved G6 holdout and identity evidence plus strict prospective acquisition ordering; not a new prediction.",
+            "personal_validity": "NOT_VALIDATED", "causal_benefit": "NOT_ESTABLISHED"}
+
+
 def export(store, week, *, identity=None, as_of=None):
     availability.week_bounds(week)
     as_of = wi.utc(as_of or availability.now())
@@ -58,11 +83,8 @@ def export(store, week, *, identity=None, as_of=None):
                                 if _known(_payload(r), horizon)]
         for table in ("taper_versions", "taper_policies"):
             artifacts[table] = [dict(r) for r in db.execute(f"SELECT * FROM {table} ORDER BY rowid")
-                if _known(_payload(r), horizon) and week in _payload(r).get("weeks", _payload(r).get("inputs", {}).get("weeks", []))] if wi.table(db, table) else []
-        # Global taper candidates name their weeks in their frozen policy/results.
-        if wi.table(db, "taper_versions"):
-            artifacts["taper_versions"] = [dict(r) for r in db.execute("SELECT * FROM taper_versions ORDER BY rowid")
-                if _known(_payload(r), horizon) and week in json.dumps(_payload(r))]
+                if _known(_payload(r), horizon) and week in (_payload(r).get("weeks") or
+                    [w["week"] for w in _payload(r).get("result", {}).get("weeks", [])])] if wi.table(db, table) else []
         source_ids = {s for r in artifacts["planner_input_handlings"] for s in _payload(r)["source_ids"]}
         receipts = [dict(r) for r in db.execute("SELECT * FROM planner_input_receipts WHERE week=?", (week,)) if r["source_id"] in source_ids] if wi.table(db, "planner_input_receipts") else []
         sources = [dict(db.execute("SELECT * FROM planner_input_sources WHERE id=?", (key,)).fetchone()) for key in sorted(source_ids)]
@@ -75,6 +97,9 @@ def export(store, week, *, identity=None, as_of=None):
         snapshot_ids = {json.loads(r["payload"])["snapshot_id"] for r in chain}
         snapshot_ids.update(p["snapshot_id"] for p in predictions)
         snapshot_ids.update(e["outcome_snapshot_id"] for e in evaluations)
+        for rows in artifacts.values():
+            for row in rows:
+                snapshot_ids.update(_snapshot_refs(_payload(row)))
         snapshots = []
         for key in sorted(snapshot_ids):
             row = fm_snapshots.get_row(db, key)
@@ -83,11 +108,14 @@ def export(store, week, *, identity=None, as_of=None):
         provenance = {table: {r["id"]: audit_provenance.read(db, table, r["id"]) for r in rows}
                       for table, rows in {"planner_revisions": chain, **artifacts}.items()}
         provenance["fm_snapshots"] = {key: audit_provenance.read(db, "fm_snapshots", key) for key in sorted(snapshot_ids)}
+        for family, values in (("fm_predictions", predictions), ("fm_evaluations", evaluations)):
+            provenance[family] = {value["id"]: audit_provenance.read(db, family, value["id"]) for value in values}
     result = {"schema_version": VERSION, "week": week, "plan_revision": plan["version_id"],
         "knowledge_as_of": horizon, "mode": "FROZEN_VERSION" if identity else "AS_KNOWN_RECORDS",
         "plan_revisions": chain, "events": events, "artifacts": artifacts, "snapshots": snapshots,
         "input_delivery": {"sources": sources, "receipts": receipts},
         "prospective_ledger": {"predictions": predictions, "evaluations": evaluations,
+            "evaluation_audits": [evaluation_audit(next(p for p in predictions if p["id"] == value["prediction_id"]), value) for value in evaluations],
             "personal_validity": "NOT_VALIDATED", "causal_benefit": "NOT_ESTABLISHED"},
         "original_computation": provenance,
         "privacy": "Local export contains athlete evidence and notes; sharing remains the runner's choice.",
@@ -100,15 +128,26 @@ def explain_plan(store, week, *, identity=None, as_of=None):
     plan = json.loads(bundle["plan_revisions"][-1]["payload"])
     closeout = next((json.loads(r["payload"]) for r in bundle["artifacts"]["outcome_closeouts"] if r["id"] == plan.get("closeout_id")), None)
     prescription = plan
+    current_prescription = plan
     if closeout:
         prescription = next(json.loads(r["payload"]) for r in bundle["plan_revisions"] if r["id"] == closeout["prescription_revision"])
+        current_prescription = next(json.loads(r["payload"]) for r in bundle["plan_revisions"] if r["id"] == closeout["current_prescription_revision"])
     snapshot = next(s for s in bundle["snapshots"] if s["header"]["id"] == plan["snapshot_id"])
     decisions = [{"event_id": r["id"], "sequence": r["sequence"], "received_at": r["received_at"],
                   "event": json.loads(r["payload"])} for r in bundle["events"]]
     warnings = {"uncertainty": prescription["uncertainty"], "conflict": prescription["conflict"],
                 "allocation": (prescription.get("scheduling") or {}).get("result", {}).get("warnings", [])}
+    acknowledgements = list(prescription["acknowledgements"])
+    for table in ("scheduling_versions", "recovery_versions", "taper_versions"):
+        for row in bundle["artifacts"][table]:
+            value = json.loads(row["payload"])
+            decision = value.get("decision") or {}
+            if "warning_ids" in decision:
+                acknowledgements.append({"family": table, "version_id": row["id"], "decision": decision,
+                    "warnings": [w for w in value["result"].get("warnings", []) if w["warning_id"] in decision["warning_ids"]]})
     audit = {"schema_version": VERSION, "week": week, "plan_revision": plan["version_id"],
         "knowledge_as_of": bundle["knowledge_as_of"], "status": plan["status"], "prescription": prescription,
+        "current_prescription": current_prescription,
         "arithmetic": {"original_approved_m": plan["original_approved_m"], "current_approved_m": plan["active_approved_m"],
             "completed_m": plan["completed_m"], "known_completed_m": plan["known_completed_m"],
             "remaining_m": plan["remaining_m"], "allocated_m": plan["planned_remaining_m"], "overrun_m": plan["overrun_m"],
@@ -116,15 +155,15 @@ def explain_plan(store, week, *, identity=None, as_of=None):
         "intended_adaptation": [s["purpose"] for s in prescription["sessions"]],
         "evidence_and_rule": prescription.get("proposal"), "sources": prescription["source_versions"],
         "snapshot": snapshot["header"], "snapshot_lineage": snapshot["result"]["lineage"],
-        "warnings_and_alternatives": warnings, "approvals": prescription["approvals"],
-        "acknowledgements": prescription["acknowledgements"], "decisions": decisions,
+        "warnings_and_alternatives": warnings, "approvals": current_prescription["approvals"],
+        "acknowledgements": acknowledgements, "decisions": decisions,
         "original_computation": bundle["original_computation"], "closeout": closeout,
         "prospective_ledger": bundle["prospective_ledger"],
         "input_handlings": [json.loads(r["payload"]) for r in bundle["artifacts"]["planner_input_handlings"]],
         "monitoring": {"plan_revision_count": len(bundle["plan_revisions"]),
             "conflict_revision_count": sum(json.loads(r["payload"])["status"] == "CONFLICT" for r in bundle["plan_revisions"]),
-            "acknowledgement_count": len(prescription["acknowledgements"]),
-            "flagged_session_spikes": sum(w.get("code") == "SESSION_SPIKE" for w in warnings["allocation"]),
+            "acknowledgement_count": len(acknowledgements),
+            "flagged_session_spikes": sum("SPIKE" in w.get("code", "") or w.get("code") == "SESSION_DISTANCE_REVIEW" for w in warnings["allocation"]),
             "causal_benefit": "NOT_ESTABLISHED"},
         "evidence_status": {"software": "DETERMINISTIC_REPLAY_AVAILABLE", "personal_prediction": "NOT_VALIDATED",
             "physiological": "UNVALIDATED", "causal_benefit": "NOT_ESTABLISHED",
@@ -157,6 +196,33 @@ def replay(store, week, *, identity=None, as_of=None):
         checks.append({"family": "fm_snapshots", **fm_snapshots.load_snapshot(store, snapshot["header"]["id"], "replay")})
     for prediction in bundle["prospective_ledger"]["predictions"]:
         checks.append({"family": "fm_predictions", **forecast_validation.prediction_record(store, prediction["id"], replay=True)})
+    previous_evaluation = {}
+    for evaluation in bundle["prospective_ledger"]["evaluations"]:
+        value = {k: v for k, v in evaluation.items() if k not in ("id", "prediction_id", "created_at", "previous_id")}
+        key = wi.digest({"prediction_id": evaluation["prediction_id"], "decision": value})
+        source = next(s for s in bundle["snapshots"] if s["header"]["id"] == evaluation["outcome_snapshot_id"])
+        observation = next((o for o in source["inputs"]["observations"] if o["id"] == evaluation["outcome_observation_id"]), None)
+        same = (key == evaluation["id"] and evaluation["previous_id"] == previous_evaluation.get(evaluation["prediction_id"])
+                and observation is not None and forecast_validation.compact_observation(observation) == evaluation["outcome"]
+                and observation["candidate"]["elapsed_coordinate_s"] == evaluation["observed_seconds"])
+        checks.append({"family": "fm_evaluations", "version_id": evaluation["id"], "status": "IDENTICAL" if same else "MISMATCH",
+                       "check": "FROZEN_DECISION_IDENTITY_CHAIN_AND_OUTCOME_SOURCE"})
+        previous_evaluation[evaluation["prediction_id"]] = evaluation["id"]
+    for family in ("planned_fueling_versions", "taper_policies", "planner_input_handlings"):
+        for row in bundle["artifacts"][family]:
+            record = json.loads(row["payload"])
+            identity_hash = wi.digest if family == "planner_input_handlings" else digest
+            checks.append({"family": family, "version_id": row["id"], "check": "FROZEN_RECORD_IDENTITY",
+                "status": "IDENTICAL" if identity_hash({k: v for k, v in record.items() if k != "version_id"}) == row["id"] else "MISMATCH"})
+    with store.history() as db:
+        for family, records in bundle["original_computation"].items():
+            for key, metadata in records.items():
+                if metadata["status"] != "RECORDED":
+                    continue
+                row = db.execute(f"SELECT * FROM {family} WHERE id=?", (key,)).fetchone()
+                same = row is not None and audit_provenance.record_hash(dict(row)) == metadata["frozen_record_sha256"]
+                checks.append({"family": family, "version_id": key, "check": "ORIGINAL_TRANSACTION_INTEGRITY",
+                               "status": "IDENTICAL" if same else "MISMATCH"})
     statuses = {c["status"] for c in checks}
     return {"schema_version": VERSION, "plan_revision": bundle["plan_revision"], "knowledge_as_of": bundle["knowledge_as_of"],
         "status": "IDENTICAL" if statuses == {"IDENTICAL"} else "MISMATCH" if "MISMATCH" in statuses else "REQUIRES_RECORDED_CODE",

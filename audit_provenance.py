@@ -28,6 +28,10 @@ def engine():
             "scope": "APPLICATION_PYTHON_SOURCES"}
 
 
+def record_hash(row):
+    return availability.digest({k: {"bytes_sha256": sha256(v).hexdigest()} if isinstance(v, bytes) else v for k, v in row.items()})
+
+
 def begin(db):
     return ({table: db.execute(f"SELECT coalesce(max(rowid),0) FROM {table}").fetchone()[0]
              if wi.table(db, table) else 0 for table in TABLES}, perf_counter_ns(), availability.now())
@@ -48,7 +52,7 @@ def finish(db, start):
                  "transaction_id": transaction_id, "started_at": at, "completed_at": availability.now(),
                  "elapsed_ns": elapsed, "timing_scope": "ENCLOSING_COMPUTATION_AND_WRITE_TRANSACTION",
                  "timing_is_candidate_hash_input": False,
-                 "frozen_record_sha256": availability.digest({k: {"bytes_sha256": sha256(v).hexdigest()} if isinstance(v, bytes) else v for k, v in row.items()}),
+                 "frozen_record_sha256": record_hash(row),
                  "configuration_and_inputs": "See the exact frozen artifact and inputs in the export."}
         db.execute("INSERT INTO computation_provenance VALUES (?,?,?)",
                    (table, row.get("id", row.get("source_id")), availability.encoded(value)))
