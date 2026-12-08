@@ -2,6 +2,7 @@
 from urllib.parse import urlencode
 
 from fitness_views import details, e, field, link, select, table
+from forecast_protocol import marathon_race
 import views
 
 URL = "/api/personal-forecast/protocols"
@@ -50,6 +51,10 @@ def evidence(state):
     for key, label in (("calibration", "Frozen residual interval"), ("verification", "Recorded verification result")):
         if state[key]:
             body += details(label, state[key])
+    for case in state["cases"]:
+        if case["issued_estimate"] and case["goal_version"]:
+            params = {"snapshot_id":case["snapshot_id"], "goal_version":case["goal_version"], "at":case["created_at"]}
+            body += '<p>' + link("/goal-forecast?" + urlencode(params), "Goal forecast as issued · " + case["benchmark"]) + '</p>'
     if state["cases"]:
         body += '<h2>Registered benchmarks</h2>' + table(["Benchmark", "Phase", "Forecast (s)", "Outcome (s)", "Evidence"], [
             [link("/api/validation/predictions/" + c["prediction_id"], c["benchmark"]), e(c["phase"]), e(c["point_s"]),
@@ -71,7 +76,7 @@ def page(state, snapshots, goal, as_of):
         if status in ("CALIBRATING", "VERIFYING", "PASSED") and options:
             fields = '<legend>Register a prospective benchmark</legend>' + select("snapshot_id", "Forecast snapshot", options, options[0][0])
             fields += field("benchmark", "Benchmark name", required=True) + field("scheduled_start", "Scheduled start (ISO time with UTC offset)", required=True)
-            if status == "PASSED" and goal:
+            if status == "PASSED" and goal and marathon_race(protocol["config"]):
                 fields += f'<label><input type="checkbox" name="goal_version" value="{e(goal["version_id"])}"> Use for the marathon goal on {e(goal["race_local_date"])}</label>'
             body += form(base + "/benchmarks", "benchmark", fields, "Freeze benchmark forecast")
             body += '<p>After the workout, record its result in <a href="/validation">Fitness snapshots and benchmarks</a>.</p>'
@@ -86,6 +91,7 @@ def page(state, snapshots, goal, as_of):
     elif not options and editable:
         body += '<p><a href="/validation">Create the reference as-known snapshot</a>.</p>'
     if state["protocols"]:
+        body += '<form action="/personal-forecast">' + (f'<input type="hidden" name="protocol_id" value="{protocol["id"]}">' if protocol else "") + field("as_of", "Evidence known by (UTC or offset)", as_of or "", True) + '<button>Inspect dated evidence</button></form>'
         body += '<h2>Registered protocols</h2><ul>' + ''.join('<li>' + link("/personal-forecast?" + urlencode({"protocol_id": p["id"], **({"as_of": as_of} if as_of else {})}),
                  p["name"] + " · " + p["created_at"]) + '</li>' for p in state["protocols"]) + '</ul>'
     return views.page("Personal forecast evaluation", body + SCRIPT)

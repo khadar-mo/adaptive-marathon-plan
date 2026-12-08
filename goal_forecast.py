@@ -58,8 +58,7 @@ def calculate(goal, snapshot, prediction=None):
             "limitations": "Observed bests, current estimates and prescribed mileage are separate evidence. Mileage does not establish marathon capability or odds of success."}
 
 
-def in_db(db, *, snapshot_id=None, goal_version=None, at=None):
-    check_installed = at is None
+def in_db(db, *, snapshot_id=None, goal_version=None, at=None, check_installed=True):
     at = wi.utc(at or availability.now())
     if wi.stamp(at) > wi.stamp(availability.now()):
         raise ValueError("A historical goal-evidence cutoff cannot be in the future.")
@@ -94,4 +93,4 @@ def in_db(db, *, snapshot_id=None, goal_version=None, at=None):
 
 def read(store, **options):
     with store.history() as db:
-        return in_db(db, **options)
+        return in_db(db, check_installed=not options.get("at"), **options)

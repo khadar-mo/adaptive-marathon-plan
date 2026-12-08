@@ -110,6 +110,10 @@ def select_source(bundle, config, days):
     return max(eligible)[1] if eligible else None
 
 
+def marathon_race(config):
+    return config["outcome_category"] == "RACE" and Fraction(config["target_distance_m"]) == 42195
+
+
 def within_horizon(seconds, config):
     return Fraction(config["horizon_min_s"]) <= Fraction(seconds) <= Fraction(config["horizon_max_s"])
 

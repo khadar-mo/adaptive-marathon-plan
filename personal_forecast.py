@@ -98,9 +98,11 @@ def enroll(store, identity, *, snapshot_id, benchmark, scheduled_start, goal_ver
         if recipe != protocol["recipe"] or not method.supported(recipe):
             raise ValueError("The snapshot's model, configuration or missing-data regime differs from this protocol.")
         if goal_version:
+            if not method.marathon_race(config):
+                raise ValueError("The marathon race goal needs a 42,195-m protocol evaluated on attested races.")
             goal = runner_settings.read_record(db, "goal", as_of=at)
             day = wi.stamp(request["scheduled_start"]).astimezone(ZoneInfo(goal["timezone"])).date().isoformat()
-            if goal["version_id"] != goal_version or day != goal["race_local_date"] or Fraction(config["target_distance_m"]) != 42195:
+            if goal["version_id"] != goal_version or day != goal["race_local_date"]:
                 raise ValueError("The selected goal requires its current revision, local race date and 42,195 metres.")
         calibration = receipt(db, identity, "CALIBRATION", at)
         qualification = receipt(db, identity, "VERIFICATION", at)
@@ -283,13 +285,16 @@ def report_in_db(db, at, identity=None, *, check_installed=True):
         status = "READY_TO_EVALUATE" if len(phases["VERIFICATION"]) >= config["verification_n"] else "VERIFYING"
     else:
         status = "READY_TO_FREEZE" if len(phases["CALIBRATION"]) >= config["calibration_n"] else "CALIBRATING"
-    return {"protocol": selected, "protocols": choices, "status": status, "next_action": NEXT[status], "cases": rows,
+    action = NEXT[status]
+    if status == "PASSED" and not method.marathon_race(config):
+        action = "Register later benchmarks at this distance and in this category. A marathon race goal needs a separate 42,195-m race protocol."
+    return {"protocol": selected, "protocols": choices, "status": status, "next_action": action, "cases": rows,
             "progress": progress, "calibration": cal, "verification": ver}
 
 
 def read(store, *, protocol_id=None, as_of=None):
     with store.history() as db:
-        return report_in_db(db, cutoff(as_of), protocol_id, check_installed=as_of is None)
+        return report_in_db(db, cutoff(as_of), protocol_id, check_installed=not as_of)
 
 
 def lock_phase(store, identity, phase):
@@ -324,7 +329,7 @@ def lock_phase(store, identity, phase):
 
 def goal_snapshot(db, goal, at):
     registered = protocols(db, at)
-    if not registered:
+    if not registered or not method.marathon_race(registered[0]["config"]):
         return None
     rows = db.execute("""SELECT payload FROM personal_forecast_cases
         WHERE protocol_id=? AND created_at<=? ORDER BY rowid DESC""", (registered[0]["id"], at))
@@ -338,7 +343,7 @@ def goal_snapshot(db, goal, at):
 def for_goal(db, goal, snapshot_id, at, *, check_installed=True):
     """An immutable G6 point can only acquire a separately evidenced goal projection at enrollment."""
     current = protocols(db, at)
-    if not current:
+    if not current or not method.marathon_race(current[0]["config"]):
         return None
     identity = current[0]["id"]
     candidates = db.execute("""SELECT c.payload,p.payload AS forecast FROM personal_forecast_cases c

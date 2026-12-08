@@ -56,7 +56,7 @@ async def post(client, url, data=None):
     return result.json()
 
 
-async def attested_workout(client, clock, day, owner, duration, distance):
+async def attested_workout(client, clock, day, owner, duration, distance, category="VERIFIED_TEST"):
     start = datetime(2027, 3, day, 8, tzinfo=timezone.utc)
     clock.set(day, 14)
     raw = steady(owner, distance=distance, elapsed=duration, start=convert_datetime_to_timestamp(start))
@@ -65,9 +65,10 @@ async def attested_workout(client, clock, day, owner, duration, distance):
     obs = await whole(client, first, owner)
     ref = obs["ref"]
     route = f"/api/activities/{owner}/efforts/{ref['version_id']}/{ref['candidate_id']}/context"
-    await post(client, route, {"category": "VERIFIED_TEST", "protocol": "Timed rested measured course",
+    await post(client, route, {"category": category, "protocol": "Timed rested measured course",
          "maximal_confirmed": True, "actor": "Synthetic runner", "note": "Synthetic observed trial",
          "qualification": {"maximality": "CONFIRMED", "rest_state": "RESTED",
+            **({"race_distance_verification":"ATTESTED","race_time_verification":"ATTESTED"} if category == "RACE" else {}),
             "evidence_refs": [{"kind": "athlete_attestation", "reference": f"Test {owner}", "method": "Runner declaration"}]}})
     captured = await current(client)
     return captured, await whole(client, captured, owner)
@@ -83,8 +84,9 @@ async def test_registered_benchmarks_to_goal_and_frozen_corrections(history, clo
     async with server() as client:
         empty = (await client.get(API)).json()
         assert empty["status"] == "NO_PROTOCOL" and empty["cases"] == []
-        snap, anchor = await attested_workout(client, clock, 1, 1, initial, distance)
-        cfg = settings(snap["id"], target_distance_m=str(distance))
+        category = "RACE" if should_pass else "VERIFIED_TEST"
+        snap, anchor = await attested_workout(client, clock, 1, 1, initial, distance, category)
+        cfg = settings(snap["id"], target_distance_m=str(distance), outcome_category=category)
         if not should_pass:
             cfg.update(method="RIEGEL", source_distance_m="1000", source_category="VERIFIED_TEST", max_mae_s="9.99999999999999999999")
         proto = await post(client, API + "/protocols", cfg)
@@ -105,7 +107,7 @@ async def test_registered_benchmarks_to_goal_and_frozen_corrections(history, clo
             assert saved["personal_validity"] == "NOT_VALIDATED"
             if not should_pass:
                 assert case["source_observation_id"] == anchor["observation_id"]
-            snap, anchor = await attested_workout(client, clock, day, i + 2, initial + delta, distance)
+            snap, anchor = await attested_workout(client, clock, day, i + 2, initial + delta, distance, category)
             observations.append(anchor)
             out = await post(client, purl + "/outcomes", {"outcome_snapshot_id": snap["id"], "outcome_observation_id": anchor["observation_id"]})
             assert out["status"] == "QUALIFIED", out["reasons"]
@@ -181,6 +183,10 @@ async def test_registered_benchmarks_to_goal_and_frozen_corrections(history, clo
         assert (await client.get(raw_target_url)).json() == raw and (await client.get(raw_target_url + "/replay")).json()["status"] == "IDENTICAL"
         r = await client.post(base + "/benchmarks",json={**goal_case, "benchmark":"New candidate after duplicate discovery"})
         assert r.status_code == 409
+        trial_protocol = await post(client,API+"/protocols",{**cfg,"previous_protocol":proto["id"],"outcome_category":"VERIFIED_TEST"})
+        mismatch = await client.post(API+"/protocols/"+trial_protocol["id"]+"/benchmarks",json=goal_case)
+        assert mismatch.status_code == 422 and "attested races" in mismatch.json()["detail"]
+        assert (await client.get("/api/goal-forecast",params={"at":at})).json() == result
 
 
 async def test_public_scores_apply_strict_acquisition_without_changing_frozen_evidence(history, clock):
