@@ -127,6 +127,13 @@ def forecast_page(record, receipts):
     body = STYLE + NAV
     body += f'<section id="goal-forecast" data-goal-version="{goal["version_id"]}"><h2>Selected race goal</h2><p><strong>{goal["target_duration_s"]:,} seconds</strong> on {goal["race_local_date"]}. Goal revision {goal["revision"]}. Original goal: 9,000 seconds (2:30:00).</p>'
     body += f'<p><strong>{e(record["status"])}</strong> · {e(record["interpretation"])}. {e(record["qualification"].get("reason", "Personally evaluated predictor"))}</p>'
+    body += '<p><a href="/personal-forecast">Personal forecast evaluation</a></p>'
+    if record['status'] == 'QUALIFIED_FORECAST':
+        band = record['prediction_interval']
+        body += f'<p>Forecast: {e(record["predicted_seconds"])} s. Evaluated interval: {e(band["lower_seconds"])}–{e(band["upper_seconds"])} s.</p>'
+        q = record['qualification']
+        if q.get("protocol_id"):
+            body += f'<p>Met the recorded {e(q["method"])} criteria on {e(q["metrics"]["n"])} verification workouts. <a href="/personal-forecast?protocol_id={e(q["protocol_id"])}">Inspect the protocol</a>.</p>'
     body += '<p>Gap: ' + (e(record['gap_seconds']) + ' seconds. ' + e(record['gap_sign']) if record['gap_seconds'] is not None else 'Unavailable until the predictor is personally evaluated with calibrated uncertainty.') + '</p>'
     body += f'<p>Optional goal review: {goal["review_date"]} · {e(record["review"]["status"])}. Viewing this page or reaching the date never changes the goal. <a href="/runner-settings">Make an explicit goal decision</a>.</p>'
     if record['snapshot']:

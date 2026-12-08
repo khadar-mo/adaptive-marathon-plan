@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 import availability
 import fitness
 import fm_snapshots
+import personal_forecast
 import runner_settings
 import workload_inputs as wi
 
@@ -24,9 +25,6 @@ def gap_seconds(target, prediction):
 def calculate(goal, snapshot, prediction=None):
     state = snapshot["fitness"] if snapshot else None
     validation = snapshot["validation"] if snapshot else {}
-    # There is currently no writer that supplies this personally evaluated
-    # predictor contract. G6 outcomes marked QUALIFIED and low backtest errors
-    # are deliberately not accepted as a substitute.
     qualification = (prediction or {}).get("predictor_qualification") or {}
     interval = (prediction or {}).get("prediction_interval") or {}
     try:
@@ -34,7 +32,11 @@ def calculate(goal, snapshot, prediction=None):
         usable_interval = all(v.is_finite() for v in (lower, point, upper)) and 0 < lower <= point <= upper
     except (InvalidOperation, ValueError, TypeError):
         usable_interval = False
-    qualified = bool(prediction and validation.get("personal_prediction") == "VALIDATED"
+    scoped_receipt = bool(prediction and qualification.get("evaluation_version") == personal_forecast.method.VERSION
+                          and qualification.get("snapshot_id") == prediction.get("snapshot_id")
+                          and qualification.get("goal_version") == goal["version_id"]
+                          and qualification.get("calibration_id") and qualification.get("protocol_id"))
+    qualified = bool(prediction and (scoped_receipt or validation.get("personal_prediction") == "VALIDATED")
                      and prediction.get("personal_validity") == "VALIDATED"
                      and qualification.get("status") == "PERSONALLY_EVALUATED"
                      and qualification.get("validation_record_id")
@@ -75,6 +77,9 @@ def in_db(db, *, snapshot_id=None, goal_version=None, at=None):
     if row and wi.table(db, "fm_predictions"):
         values = [fitness.unpack(r[0]) for r in db.execute("SELECT payload FROM fm_predictions WHERE created_at<=? ORDER BY created_at DESC,rowid DESC", (at,))]
         prediction = next((p for p in values if p["snapshot_id"] == row["id"] and Decimal(p["distance_m"]) == Decimal(42195)), None)
+    if row:
+        projection = personal_forecast.for_goal(db, goal, row["id"], at)
+        prediction = projection or prediction
     result = calculate(goal, snapshot, prediction)
     result.update(snapshot=fm_snapshots.header(row) if row else None, viewed_at=at,
                   review={"local_date": goal["review_date"], "timezone": goal["timezone"],
