@@ -62,6 +62,11 @@ def test_coaching_report_browser_filters_exact_values_history_download_and_mobil
             for width in (1280, 375):
                 page.set_viewport_size({'width': width, 'height': 900})
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                assert page.locator('.exact-value').evaluate_all('''values => values.every(value => {
+                    const cell = value.closest('td').getBoundingClientRect();
+                    const range = document.createRange(); range.selectNodeContents(value);
+                    return [...range.getClientRects()].every(rect => rect.left >= cell.left && rect.right <= cell.right);
+                })''')
                 page.get_by_role('region', name='Weekly coaching evidence', exact=True).focus()
                 page.keyboard.press('ArrowRight')
                 if width == 375:

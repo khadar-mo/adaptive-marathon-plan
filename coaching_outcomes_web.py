@@ -15,6 +15,7 @@ body {max-width:76rem}
 #coaching-report table {min-width:58rem; width:100%; overflow-wrap:normal}
 #coaching-report th, #coaching-report td {vertical-align:top; min-width:5.5rem; max-width:22rem}
 #coaching-report td details {min-width:9rem; max-width:22rem; overflow-wrap:anywhere}
+#coaching-report .exact-value {display:block; overflow-wrap:anywhere}
 #coaching-report .totals dd {font-size:1.05rem}
 #known-by {width:26rem; max-width:100%}
 </style>'''
@@ -100,6 +101,8 @@ def evidence_detail(title, rows):
 
 
 def comparable(groups, label, unit):
+    def exact(value):
+        return f'<span class="exact-value">{e(value)}</span>'
     rows = []
     for group in groups:
         description = ' · '.join(f'{key.replace("_", " ")}: {value if value is not None else "Unknown"}' for key, value in group["group"].items() if key not in ('model_code', 'fitness_code'))
@@ -108,10 +111,10 @@ def comparable(groups, label, unit):
         observations = '<ul>' + ''.join(f'<li><a href="{e(row["source_url"])}">{e(row["observed_at"])}</a>: '
             f'{e(row[group["measurement"]]) if row[group["measurement"]] is not None else "Unknown"} {e(unit)}</li>' for row in group["observations"]) + '</ul>'
         rows.append([description, f'{group["n"]} observed; {group["unknown"]} unknown',
-            e(group['first']) if group['first'] is not None else 'Unknown',
-            e(group['last']) if group['last'] is not None else 'Unknown',
-            e(group['last_minus_first']) if group['last_minus_first'] is not None else 'Need two comparable observations',
-            f'{e(group["minimum"])} – {e(group["maximum"])}' if group['minimum'] is not None else 'Unknown',
+            exact(group['first']) if group['first'] is not None else 'Unknown',
+            exact(group['last']) if group['last'] is not None else 'Unknown',
+            exact(group['last_minus_first']) if group['last_minus_first'] is not None else 'Need two comparable observations',
+            exact(f'{group["minimum"]} – {group["maximum"]}') if group['minimum'] is not None else 'Unknown',
             f'<details><summary>Source observations</summary>{observations}</details>'])
     return table(['Comparable group', 'Evidence', f'First ({unit})', f'Last ({unit})', 'Last − first', 'Observed range', 'Sources'], rows, label)
 
