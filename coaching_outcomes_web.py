@@ -149,6 +149,11 @@ def content(result):
     body += comparable(adaptation['benchmark_series'], 'Comparable performance', 'seconds')
     body += '<p>Explicit race links alone do not establish comparable, verified performance.</p>'
     body += table(['Race link source', 'Distance', 'Elapsed seconds', 'Observed at', 'Accounting relation'], [[f'<a href="{e(r["source_url"])}">Run {r["activity_id"]}</a>', amount(r['distance_m']), e(r['elapsed_seconds']) if r['elapsed_seconds'] is not None else 'Unknown', e(r['observed_at']), e(r['accounting_status'])] for r in adaptation['recorded_races']], 'Linked race observations')
+    if adaptation['historical_race_accounting']:
+        body += '<h3>Historical race accounting</h3><p>These links were superseded or withdrawn by the selected policy. They remain in frozen accounting and are not current recorded race links.</p>'
+        body += table(['Original accounting source', 'Frozen distance', 'Link status', 'Policy evidence'], [[
+            f'<a href="{e(r["source_url"])}">Run {r["activity_id"]}</a>', amount(r['distance_m']), e(r['link_status']),
+            f'<a href="{e(r["current_policy_url"])}">Selected policy</a>'] for r in adaptation['historical_race_accounting']], 'Historical race accounting')
     body += '<h2>Fitness estimate stability</h2><p>' + e(adaptation['methods']['fitness']) + '</p>'
     body += comparable(adaptation['fitness_stability'], 'Fitness estimate stability', 'm/s')
     body += '<h2>Reported difficulty, fatigue and soreness</h2><p>' + e(adaptation['methods']['subjective']) + '</p>'

@@ -149,6 +149,8 @@ def week_summary(week, history, closeouts, cutoff):
         "approved_m": (current or {}).get("active_approved_m"), "completed_m": account.get("completed_m"),
         "known_completed_m": account.get("known_completed_m"), "coverage": account.get("completeness", "NOT_RECORDED"),
         "changes": changes, "sessions": sessions, "actuals": account.get("actuals", []),
+        "closeout_submission": (closed or {}).get("submitted"),
+        "closeout_prescription_revision": (closed or {}).get("prescription_revision"),
         "race_actuals": account.get("race_actuals", []), "exclusions": [],
         "distance_fraction": (closed or {}).get("adherence", {}).get("distance_fraction")}
 
@@ -260,8 +262,13 @@ def reconcile_sessions(week, history, identities, overlapping_workouts):
     """One observation per prescribed lineage, retaining every reported version."""
     versions = {s['version_id']: s for plan in history for s in plan['sessions']}
     versions.update({s['prescription']['version_id']: s['prescription'] for s in week['sessions']})
+    submission = week['closeout_submission']
+    explicit = {(e.get('plan_revision') or submission.get('plan_revision') or week['closeout_prescription_revision'], e['session_id'])
+        for e in submission['entries']} if submission and isinstance(submission.get('entries'), list) else None
     groups = defaultdict(list)
     for entry in week['sessions']:
+        origin = ('EXPLICIT_ENTRY' if (entry['plan_revision'], entry['session_id']) in explicit else 'GENERATED_UNREPORTED') if explicit is not None else 'NOT_RECORDED'
+        entry = {**entry, 'submission_evidence': origin}
         prescription, chain = entry['prescription'], []
         complete = True
         while prescription:
@@ -278,9 +285,17 @@ def reconcile_sessions(week, history, identities, overlapping_workouts):
         groups[chain[-1]].append((entry, chain, complete))
     observations = []
     for root, evidence in sorted(groups.items()):
-        leaves = [entry for entry, _, _ in evidence if not any(
-            entry['session_version'] in chain[1:] for _, chain, _ in evidence)]
-        selected = max(evidence, key=lambda item: (len(item[1]), item[0]['session_version']))[0]
+        # A newer default placeholder is not a runner correction. Prefer actual
+        # submitted entries; older stores without submissions retain their saved
+        # reported outcomes, without claiming that submission provenance exists.
+        choices = [item for item in evidence if item[0]['submission_evidence'] == 'EXPLICIT_ENTRY']
+        if not choices and explicit is None:
+            choices = [item for item in evidence if item[0]['outcome'] in REPORTED_OUTCOMES]
+        choices = choices or evidence
+        leaves = [entry for entry, _, _ in choices if not any(
+            entry['session_version'] in chain[1:] for _, chain, _ in choices)]
+        selected = max(choices, key=lambda item: (len(item[1]), item[0]['session_version']))[0]
+        latest = max(evidence, key=lambda item: (len(item[1]), item[0]['session_version']))[0]
         reasons = []
         if not all(complete for _, _, complete in evidence):
             reasons.append('SESSION_ANCESTRY_INCOMPLETE')
@@ -297,7 +312,9 @@ def reconcile_sessions(week, history, identities, overlapping_workouts):
             reasons.append('WORKOUT_IDENTITY_OVERLAP')
         observations.append({**selected, 'session_lineage': root,
             'outcome': 'UNKNOWN' if reasons else selected['outcome'],
-            'resolution': 'CONFLICT' if reasons else 'LATEST_DESCENDANT', 'exclusions': reasons,
+            'resolution': 'CONFLICT' if reasons else 'LATEST_EXPLICIT_DESCENDANT' if selected['submission_evidence'] == 'EXPLICIT_ENTRY' else 'SAVED_OUTCOME',
+            'exclusions': reasons, 'latest_prescription_version': latest['session_version'],
+            'explicit_versions': [entry['session_version'] for entry, _, _ in evidence if entry['submission_evidence'] == 'EXPLICIT_ENTRY'],
             'reported_versions': [entry['session_version'] for entry, _, _ in evidence],
             'reported_plan_revisions': [entry['plan_revision'] for entry, _, _ in evidence],
             'selected_reported_outcome': selected['outcome'], 'workout_identities': sorted(actuals)})
@@ -456,7 +473,7 @@ def report(store, *, from_week=None, to_week=None, as_of=None):
             "Distinct assessed scheduling candidates; unscheduled P0 CONFLICT and uncertain feasibility are excluded.", unknown=len(candidates) - len(declared)),
         "distance_equality_violations": rate(sum(not c["distance_equality_holds"] for c in equalities), len(equalities), "FEASIBLE scheduling candidates with known target, actual and allocated metres."),
         "flagged_sessions": rate(sum((s["week"], s["session_lineage"]) in assessed for s in flagged), len(assessed), "Distinct week + stored session ancestry with calculable preceding-session history; repeat approvals and revisions of the same session count once. Flags without established ancestry remain in the evidence list, outside the rate.", unknown=len(unassessed)),
-        "explicitly_missed": rate(sum(s["outcome"] == "MISSED" for s in reported), len(reported), "Distinct closed session lineages; latest descendant outcomes count once. Unreported or conflicting outcomes are excluded.", unknown=len(sessions) - len(reported)),
+        "explicitly_missed": rate(sum(s["outcome"] == "MISSED" for s in reported), len(reported), "Distinct closed session lineages; latest explicit descendant outcomes count once. Generated placeholders do not replace an explicit report. Unreported or conflicting outcomes are excluded.", unknown=len(sessions) - len(reported)),
         "different_date_completion": rate(len(moved), len(scheduled_links), "Linked completed/shortened sessions with an exact prescribed start; compares London dates, not within-day lateness.", unknown=sum(bool(s["actual"]) and not timing(s["prescription"]) for s in reported)),
         "rearranged_sessions": rearranged['rate'],
         "committed_target_overrides": targets['rate'],
@@ -528,10 +545,11 @@ def fitness_observations(db, snapshots, cutoff, first, last):
 
 
 def recorded_races(db, weeks, snapshots, identities, identity_evidence, cutoff, first, last):
-    candidates = []
+    frozen_links, current_links = [], []
     for week in weeks:
         for actual in week['race_actuals']:
-            candidates.append({'week': week['week'], 'activity_id': actual['activity_id'],
+            frozen_links.append({'week': week['week'], 'activity_id': actual['activity_id'],
+                'race_date': wi.stamp(actual['start_utc']).astimezone(ZONE).date().isoformat(),
                 'canonical_version_id': actual['canonical_version_id'], 'source_version_id': actual['source_version_id'],
                 'workout_tokens': actual['workout_tokens'], 'distance_m': actual['distance_m'],
                 'elapsed_seconds': actual['measures'].get('elapsed_seconds'), 'observed_at': actual['end_utc'],
@@ -550,7 +568,8 @@ def recorded_races(db, weeks, snapshots, identities, identity_evidence, cutoff, 
             and a['source_version_id'] == link['source_version_id']
             and a['workout_tokens'] == link['workout_tokens']), None) if frozen else None
         identity_evidence.append({'taper_policy': policy['version_id'], 'workout_tokens': link['workout_tokens']})
-        candidates.append({'week': week_of(link['start_utc']), 'activity_id': link['activity_id'],
+        current_links.append({'week': week_of(link['start_utc']), 'activity_id': link['activity_id'],
+            'race_date': policy['race_event']['local_date'],
             'canonical_version_id': link['canonical_version_id'], 'source_version_id': link['source_version_id'],
             'workout_tokens': link['workout_tokens'], 'distance_m': link['actual_distance_m'],
             'elapsed_seconds': actual['measures'].get('elapsed_seconds') if actual else None,
@@ -558,8 +577,19 @@ def recorded_races(db, weeks, snapshots, identities, identity_evidence, cutoff, 
             'source_url': f"/api/taper/policies/{policy['version_id']}",
             'activity_url': f"/api/snapshots/{link['snapshot_id']}/activities/{link['activity_id']}",
             'link_basis': 'LATEST_RECORDED_POLICY_LINK', 'snapshot_evidence': 'AVAILABLE' if actual else 'UNAVAILABLE'})
-    for row in candidates:
+    for row in frozen_links + current_links:
         identities.add(row['workout_tokens'])
+    historical, candidates = [], []
+    for row in frozen_links:
+        policy = policies.get(row['race_date'])
+        link = policy['race_link'] if policy else None
+        if policy and (not link or identities.root(link['workout_tokens'][0]) != identities.root(row['workout_tokens'][0])):
+            historical.append({**row, 'link_status': 'SUPERSEDED' if link else 'WITHDRAWN',
+                'current_policy_url': f"/api/taper/policies/{policy['version_id']}",
+                'accounting_status': 'PRESERVED_HISTORICAL_ACCOUNTING'})
+        else:
+            candidates.append(row)
+    candidates.extend(current_links)
     groups = defaultdict(list)
     for row in candidates:
         groups[identities.root(row['workout_tokens'][0])].append(row)
@@ -574,7 +604,7 @@ def recorded_races(db, weeks, snapshots, identities, identity_evidence, cutoff, 
         result.append({**selected, 'workout_identity': identity, 'link_evidence': evidence,
             'accounting_status': accounting,
             'qualification': 'EXPLICIT_RACE_LINK; comparison eligibility is assessed separately from the link.'})
-    return result
+    return result, historical
 
 
 def benchmark_observation(store, snapshot_id, observation_id):
@@ -603,7 +633,7 @@ def observations(db, weeks, cutoff, first, last):
                 for excluded in result["planner"].get(kind, []):
                     if excluded.get("activity_id") is not None:
                         retractions.append((order, excluded, header))
-    races = recorded_races(db, weeks, snapshots, identities, identity_evidence, cutoff, first, last)
+    races, historical_races = recorded_races(db, weeks, snapshots, identities, identity_evidence, cutoff, first, last)
     selected = {}
     for order, actual, header in sorted(versions, key=lambda item: item[0]):
         key = identities.root(actual["workout_tokens"][0])
@@ -693,7 +723,7 @@ def observations(db, weeks, cutoff, first, last):
         "subjective": subjective, "subjective_series": subjective_series,
         "feedback_reports": reports, "feedback_coverage": rate(len(reported_workouts), len(selected),
             "Accepted independent running workouts with a nonmissing post-run report / accepted workouts in saved snapshots. Notes alone do not establish a numeric rating; this is not an assertion of complete import coverage.", unknown=len(selected) - len(reported_workouts)),
-        "recorded_races": races, "exclusions": excluded,
+        "recorded_races": races, "historical_race_accounting": historical_races, "exclusions": excluded,
         "methods": {"benchmarks": "One latest frozen whole-workout source per recorded identity, same distance/category/protocol and rest/control declarations. Qualification is recorded evidence, not external validation.",
             "fitness": "Latest event cutoff per week/config/model/mode, then latest known saved state. Includes G5 captures and G6-embedded states; identical saved CS evidence retains both sources and counts once. Compare matching model, lookback and mode only. CS is an unvalidated candidate, not measured physiological improvement.",
             "subjective": "Latest revision known at the cutoff, then latest reported rating per workout (or preweek), source, metric and scale. Compare identical source/kind/metric/scale only. All accepted workouts or selected weeks form the denominator; absent ratings remain unknown.",

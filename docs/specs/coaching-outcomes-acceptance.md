@@ -33,7 +33,7 @@ protocol and qualification, plus the supporting workout and exact observation JS
 | Conflicts | Distinct P4 candidates recorded CONFLICT or IMPOSSIBLE / candidates with an assessed FEASIBLE, CONFLICT or IMPOSSIBLE result. Uncertain feasibility and P0's unscheduled placeholder are not assessed failures. |
 | Distance reconciliation | Failed exact remaining-metre equalities / FEASIBLE candidates with known target, actual and allocated metres. |
 | Session spikes | Distinct week + stored session ancestry with a SESSION_DISTANCE_REVIEW flag / such session lineages with calculable preceding history. Unknown history is excluded; repeat approval/retry is not another spike. Flags without proven ancestry remain inspectable outside the rate. |
-| Missed sessions | Explicit MISSED / reported independent closed-session lineages. The latest direct descendant counts once; superseded raw rows remain inspectable. UNREPORTED, ambiguous ancestry and conflicting actual links remain unknown. |
+| Missed sessions | Explicit MISSED / reported independent closed-session lineages. The latest explicitly submitted direct descendant counts once; generated UNREPORTED placeholders do not replace the runner's report. Superseded raw rows remain inspectable. UNREPORTED, ambiguous ancestry and conflicting actual links remain unknown. |
 | Rearranged sessions | Distinct stored session lineages with a recorded London-date change / dated lineages with complete ancestry. The nearest earlier dated ancestor is compared through intervening unplaced revisions, which remain explicit. Previous/current versions and activation state are retained. Proposals are included. This is separate from linked completion on a date different from its chosen prescription. |
 | Long/principal completion | COMPLETED / reported outcomes with the stored LONG_RUN or PRIMARY_QUALITY role. No role is inferred from generic quality categories. Shortened, missed and unreported remain distinct; completion is not proof of the intended intensity. |
 | Comparable performance | One latest frozen qualified whole-workout observation per recorded workout identity. Separate groups use distance, category, protocol and rest/control declarations; the report shows N, first/last/range/difference and sources. A race link alone does not qualify performance. |
@@ -47,8 +47,9 @@ Combined rates are labelled and separate chronology strata expose their own
 numerators/denominators. Strength and explicitly linked races are outside training
 metres according to the link recorded with the selected plan or closeout. Applicable
 as-of taper-policy race links also appear without requiring planner refresh; their
-relation to the selected accounting is explicit. Original closeout rows remain
-unchanged. If later frozen identity evidence proves that selected closed rows
+relation to the selected accounting is explicit. Superseded or withdrawn race links
+remain in a separate historical-accounting list, outside the current linked-race
+list. Original closeout rows remain unchanged. If later frozen identity evidence proves that selected closed rows
 overlap one workout within or across weeks, affected weeks are excluded from
 distance aggregation and affected session outcomes remain unknown. The report does
 not invent a corrected authoritative amount from ambiguous old rows.
@@ -116,6 +117,14 @@ Independent numerical examples:
   301-second trial's protocol and qualification ID.
 - A taper-policy race link appears immediately with no plan, an open plan or a closed
   plan. A subsequent refresh deduplicates the race; a closed plan's totals are unchanged.
+- Closing against the newest prescription with only an explicit older MISSED or
+  SHORTENED report retains that one observed outcome despite the newer generated
+  UNREPORTED row. A deliberate newer UNREPORTED entry or later closeout correction
+  remains effective. Missing legacy submission provenance is labelled, not invented.
+- Correcting a frozen run-2 race link to run 3 yields only run 3 in current race
+  observations, with run 2 marked superseded in historical accounting. Withdrawing
+  the link leaves no current race observation. All three cutoffs retain the original
+  **52,195/40,000 m** closed-week accounting and the exact saved closeout.
 
 Focused verification command (Chrome available on PATH):
 

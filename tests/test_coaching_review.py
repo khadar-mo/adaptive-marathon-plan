@@ -102,6 +102,43 @@ async def test_closed_session_descendants_are_one_observation_and_conflicts_are_
         assert (await client.get(API + '/versions/' + closed['record']['version_id'])).json() == closed['record']
 
 
+@pytest.mark.parametrize('reported_outcome', ['MISSED', 'SHORTENED'])
+@pytest.mark.parametrize('explicit_newer_unknown', [False, True])
+async def test_older_explicit_outcome_survives_newer_generated_placeholder(history, reported_outcome, explicit_newer_unknown):
+    async with server() as client:
+        prior, snapshot, raw = await setup(client)
+        sessions = deepcopy([s['submitted'] for s in prior['sessions']])
+        sessions[0]['distance_m'] = 4000
+        successor = await edit(client, prior, snapshot, sessions, 'shorter-successor')
+        earlier = {'session_id': 'short', 'plan_revision': prior['version_id'], 'outcome': reported_outcome}
+        if reported_outcome == 'SHORTENED':
+            earlier['actual_activity_id'] = 1
+        entries = [earlier]
+        if explicit_newer_unknown:
+            entries.append({'session_id': 'short', 'outcome': 'UNREPORTED'})
+        raw = {**raw, 'plan_revision': successor['version_id'], 'expected_revision': successor['version_id'], 'entries': entries}
+        closed = await post(client, API, raw)
+        result = await report(client)
+        metric = result['metrics']['explicitly_missed']
+        assert (metric['numerator'], metric['denominator'], metric['unknown']) == (
+            (0, 0, 3) if explicit_newer_unknown else (int(reported_outcome == 'MISSED'), 1, 2))
+        selected = next(s for s in result['weeks'][0]['session_observations'] if s['session_id'] == 'short')
+        assert selected['submission_evidence'] == 'EXPLICIT_ENTRY'
+        assert selected['latest_prescription_version'] == successor['sessions'][0]['version_id']
+        assert selected['session_version'] == (successor if explicit_newer_unknown else prior)['sessions'][0]['version_id']
+        assert len(result['weeks'][0]['sessions']) == 4 and len(result['weeks'][0]['session_observations']) == 3
+        assert (await client.get(API + '/versions/' + closed['record']['version_id'])).json() == closed['record']
+        if not explicit_newer_unknown:
+            # A later explicit closeout correction still controls the current
+            # report; the previous explicit older outcome remains reproducible.
+            await post(client, API, {**raw, 'request_id': 'explicit-closeout-correction',
+                'expected_revision': closed['planner_revision']['version_id'], 'expected_closeout': closed['record']['version_id'],
+                'entries': [{'session_id': 'short', 'outcome': 'UNREPORTED'}]})
+            corrected = await report(client)
+            assert corrected['metrics']['explicitly_missed']['denominator'] == 0
+            assert await report(client, as_of=result['knowledge_as_of']) == result
+
+
 async def test_late_within_week_donor_merge_excludes_ambiguous_distance_and_session_rates(history):
     from test_imports import submit
     from test_fit_import import upload, resolve, zipped
@@ -249,3 +286,42 @@ async def test_race_policy_link_is_visible_without_refresh_and_preserves_closed_
             race, = refreshed['adaptation']['recorded_races']
             assert race['accounting_status'] == 'EXCLUDED_IN_SELECTED_ACCOUNTING'
             assert len(race['link_evidence']) == 2
+
+
+async def test_corrected_and_withdrawn_race_links_leave_only_historical_accounting(history, monkeypatch):
+    from test_preparation_fueling import race_clock, race_history, configure
+    at = race_clock(monkeypatch)
+    async with server() as client:
+        week, snapshot, plan = await race_history(client, at)
+        clock(monkeypatch, (datetime.fromisoformat(at) + timedelta(minutes=1)).isoformat(timespec='microseconds'))
+        await configure(client, race_activity_id=2, race_snapshot_id=snapshot['id'])
+        current = await event(client, {'action': 'REFRESH', 'request_id': 'apply-first-race-link',
+            'expected_revision': plan['version_id'], 'snapshot_id': snapshot['id'],
+            'actor': 'Synthetic runner', 'reason': 'Explicit linked race accounting'}, base='/api/planner/weeks/' + week)
+        closed = await post(client, '/api/outcomes/weeks/' + week, {'request_id': 'close-first-race-link',
+            'expected_revision': current['version_id'], 'expected_closeout': None, 'plan_revision': current['version_id'],
+            'snapshot_id': snapshot['id'], 'confirm': True, 'actor': 'Synthetic runner', 'reason': 'Freeze original accounting', 'entries': []})
+        original = await report(client, week)
+        assert original['metrics']['distance_adherence']['numerator'] == 52195
+        assert [r['activity_id'] for r in original['adaptation']['recorded_races']] == [2]
+        assert original['adaptation']['historical_race_accounting'] == []
+        clock(monkeypatch, (datetime.fromisoformat(at) + timedelta(minutes=2)).isoformat(timespec='microseconds'))
+        await configure(client, request_id='correct-race-link', race_activity_id=3, race_snapshot_id=snapshot['id'])
+        corrected = await report(client, week)
+        assert [r['activity_id'] for r in corrected['adaptation']['recorded_races']] == [3]
+        old, = corrected['adaptation']['historical_race_accounting']
+        assert old['activity_id'] == 2 and old['link_status'] == 'SUPERSEDED'
+        assert corrected['metrics'] == original['metrics']
+        assert await report(client, week, as_of=original['knowledge_as_of']) == original
+        clock(monkeypatch, (datetime.fromisoformat(at) + timedelta(minutes=3)).isoformat(timespec='microseconds'))
+        await configure(client, request_id='withdraw-race-link')
+        withdrawn = await report(client, week)
+        assert withdrawn['adaptation']['recorded_races'] == []
+        old, = withdrawn['adaptation']['historical_race_accounting']
+        assert old['activity_id'] == 2 and old['link_status'] == 'WITHDRAWN'
+        assert withdrawn['metrics'] == original['metrics']
+        assert await report(client, week, as_of=corrected['knowledge_as_of']) == corrected
+        assert (await client.get('/api/outcomes/weeks/' + week + '/versions/' + closed['record']['version_id'])).json() == closed['record']
+        page = await client.get('/coaching-outcomes', params={'from_week': week, 'to_week': week})
+        assert 'Historical race accounting' in page.text and 'WITHDRAWN' in page.text
+        assert 'aria-label="Linked race observations"' not in page.text

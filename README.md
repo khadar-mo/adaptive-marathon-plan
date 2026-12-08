@@ -690,7 +690,8 @@ fitness-estimate and subjective observations are grouped by comparable recorded
 methods or scales; differences do not establish that coaching caused improvement.
 Fitness history includes **Save fitness snapshot** captures and G6 snapshots. A
 race linked in taper settings is visible immediately; a later link does not rewrite
-the selected closeout's training totals.
+the selected closeout's training totals. Superseded or withdrawn links appear
+separately as historical accounting evidence.
 
 `GET /api/coaching-outcomes` and `/api/coaching-outcomes/export` accept
 `from_week`, `to_week` and `as_of`. Keep all three returned values to reproduce
