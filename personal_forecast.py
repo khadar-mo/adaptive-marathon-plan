@@ -139,6 +139,32 @@ def enroll(store, identity, *, snapshot_id, benchmark, scheduled_start, goal_ver
         return case
 
 
+def outcome_fingerprint(prediction, e):
+    """A new snapshot can attest exactly the same outcome and acquisition chronology."""
+    observation = e["outcome"]
+    source = {k: observation[k] for k in ("observation_id", "ref", "source_version_id", "canonical_version_id",
+              "distance_m", "kind", "qualification", "start", "end", "unavailable_reasons")}
+    provenance = observation["provenance"]
+    source["attestation"] = {k: provenance.get(k) for k in ("category", "tags", "protocol", "verified_maximal", "qualification")}
+    audit = evaluation_audit(prediction, e)
+    acquired = audit["first_recorded_outcome_acquisition"]
+    return wi.digest({"source": source, "observed_s": str(Fraction(e["observed_seconds"])), "workout_start": wi.utc(e["workout_start"]),
+                      "workout_end": wi.utc(e["workout_end"]), "actual_horizon": str(Fraction(e["actual_horizon_seconds"])),
+                      "first_acquisition": wi.utc(acquired) if acquired else None,
+                      "status": audit["status"], "reasons": audit["reasons"]})
+
+
+def first_material_receipt(db, prediction, e, fingerprint):
+    """Keep eligibility order across contiguous equivalent re-observations."""
+    earliest = e["created_at"]
+    while e["previous_id"]:
+        e = validation.stored(db, "fm_evaluations", e["previous_id"])
+        if outcome_fingerprint(prediction, e) != fingerprint:
+            break
+        earliest = e["created_at"]
+    return earliest
+
+
 def observed_case(prediction, evaluation, config, groups):
     """Evaluate the frozen point against evidence known at this view's cutoff."""
     selected = prediction["methods"][config["method"]]
@@ -211,9 +237,14 @@ def cases(db, protocol, at):
     for record in records:
         case = json.loads(record["payload"])
         evaluation = fitness.unpack(record["observed"]) if record["observed"] else None
-        evidence = observed_case(fitness.unpack(record["forecast"]), evaluation, protocol["config"], groups)
+        prediction = fitness.unpack(record["forecast"])
+        evidence = observed_case(prediction, evaluation, protocol["config"], groups)
         if evaluation and evidence["status"] == "ELIGIBLE" and not current_outcome(db, evaluation, at):
             evidence.update(status="EXCLUDED", reasons=["OUTCOME_EVIDENCE_CHANGED"])
+        if evaluation and evidence["status"] == "ELIGIBLE":
+            fingerprint = outcome_fingerprint(prediction, evaluation)
+            evidence["outcome_evidence_id"] = fingerprint
+            evidence["evaluated_at"] = first_material_receipt(db, prediction, evaluation, fingerprint)
         if case["phase"] == "APPLICATION" and not case["issued_estimate"] and evidence["point_s"] and evidence["baseline_s"]:
             evidence.update(status="EXCLUDED", reasons=[*evidence["reasons"], "INTERVAL_REACHES_NONPOSITIVE_TIME"])
         result.append({**case, **evidence})
@@ -231,12 +262,22 @@ def cases(db, protocol, at):
 
 
 def members(rows):
-    return [{k: row[k] for k in ("prediction_id", "evaluation_id", "point_s", "baseline_s", "observed_s", "workout_tokens")} for row in rows]
+    return [{k: row[k] for k in ("prediction_id", "evaluation_id", "outcome_evidence_id", "point_s", "baseline_s", "observed_s", "workout_tokens")} for row in rows]
 
 
 def evidence_current(locked, rows):
     available = {row["prediction_id"]: row for row in rows if row["status"] == "ELIGIBLE"}
-    return all(item["prediction_id"] in available and members([available[item["prediction_id"]]])[0] == item for item in locked["members"])
+    for item in locked["members"]:
+        current = available.get(item["prediction_id"])
+        if not current:
+            return False
+        # The original evaluation ID is part of the frozen receipt's provenance.
+        # Its successor may independently report identical evidence in a newer snapshot.
+        if any(current.get(k) != value for k, value in item.items() if k != "evaluation_id"):
+            return False
+        if "outcome_evidence_id" not in item and current["evaluation_id"] != item["evaluation_id"]:
+            return False
+    return True
 
 
 NEXT = {

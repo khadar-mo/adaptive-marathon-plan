@@ -1,5 +1,8 @@
 """Full prospective series using real FIT bytes, imported and attested through the application."""
 from datetime import datetime, timedelta, timezone
+from html import unescape
+import re
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -74,27 +77,33 @@ async def attested_workout(client, clock, day, owner, duration, distance, catego
     return captured, await whole(client, captured, owner)
 
 
-@pytest.mark.parametrize("should_pass", [True, False])
-async def test_registered_benchmarks_to_goal_and_frozen_corrections(history, clock, should_pass, monkeypatch):
+@pytest.mark.parametrize(("should_pass", "coverage_miss"), [(True,False), (False,False), (False,True)], ids=["True","False","coverage"])
+async def test_registered_benchmarks_to_goal_and_frozen_corrections(history, clock, should_pass, coverage_miss, monkeypatch):
     import app
     import source_receipts
 
-    distance = 42195 if should_pass else 1000
-    initial = 9000 if should_pass else 300
+    race_protocol = should_pass or coverage_miss
+    distance = 42195 if race_protocol else 1000
+    initial = 9000 if race_protocol else 300
     async with server() as client:
         empty = (await client.get(API)).json()
         assert empty["status"] == "NO_PROTOCOL" and empty["cases"] == []
-        category = "RACE" if should_pass else "VERIFIED_TEST"
-        snap, anchor = await attested_workout(client, clock, 1, 1, initial, distance, category)
+        category = "RACE" if race_protocol else "VERIFIED_TEST"
+        training_category = "VERIFIED_TEST" if coverage_miss else category
+        snap, anchor = await attested_workout(client, clock, 1, 1, initial, distance, training_category)
+        initial_source = anchor["observation_id"]
         cfg = settings(snap["id"], target_distance_m=str(distance), outcome_category=category)
-        if not should_pass:
+        if coverage_miss:
+            cfg.update(method="RIEGEL",source_category="VERIFIED_TEST",source_distance_m=str(distance),max_mae_s="25",required_coverage="0.75")
+        elif not race_protocol:
             cfg.update(method="RIEGEL", source_distance_m="1000", source_category="VERIFIED_TEST", max_mae_s="9.99999999999999999999")
         proto = await post(client, API + "/protocols", cfg)
         assert await post(client, API + "/protocols", cfg) == proto
         base = API + "/protocols/" + proto["id"]
         assert (await client.post(base + "/calibration")).status_code == 409
         observations = []
-        for i, (day, delta) in enumerate(((3, 10), (5, 30), (7, 40), (9, 50))):
+        deltas = (10,20,10,30) if coverage_miss else (10,30,40,50)
+        for i, (day, delta) in enumerate(zip((3,5,7,9), deltas)):
             clock.set(day - 1)
             req = {"snapshot_id": snap["id"], "benchmark": f"Scheduled trial {i}",
                    "scheduled_start": f"2027-03-{day:02d}T08:00:00Z"}
@@ -102,10 +111,14 @@ async def test_registered_benchmarks_to_goal_and_frozen_corrections(history, clo
                 assert (await client.post(base + "/benchmarks", json={**req, "scheduled_start": "2027-03-14T08:00:00Z"})).status_code == 422
             case = await post(client, base + "/benchmarks", req)
             assert (await post(client, base + "/benchmarks", req)) == case
+            if i == 1:
+                duplicate = await post(client,base+"/benchmarks",{**req,"benchmark":"Second registration of the same test"})
             purl = "/api/validation/predictions/" + case["prediction_id"]
             saved = (await client.get(purl)).json()
             assert saved["personal_validity"] == "NOT_VALIDATED"
-            if not should_pass:
+            if coverage_miss:
+                assert case["source_observation_id"] == initial_source
+            elif not race_protocol:
                 assert case["source_observation_id"] == anchor["observation_id"]
             snap, anchor = await attested_workout(client, clock, day, i + 2, initial + delta, distance, category)
             observations.append(anchor)
@@ -116,24 +129,47 @@ async def test_registered_benchmarks_to_goal_and_frozen_corrections(history, clo
             assert row["status"] == "ELIGIBLE", row["reasons"]
             if i == 1:
                 assert report["status"] == "READY_TO_FREEZE"
+                await post(client,"/api/validation/predictions/"+duplicate["prediction_id"]+"/outcomes",
+                           {"outcome_snapshot_id":snap["id"],"outcome_observation_id":anchor["observation_id"]})
                 cal = await post(client, base + "/calibration")
                 assert cal["interval"] == {"width_s": "20", "rank": 2, "n": 2, "nominal_coverage": "0.6"}
                 assert await post(client, base + "/calibration") == cal
+                fresh = await current(client)
+                repeat = await post(client, purl + "/outcomes", {"outcome_snapshot_id":fresh["id"],"outcome_observation_id":anchor["observation_id"]})
+                assert repeat["status"] == "QUALIFIED" and repeat["id"] != out["id"]
+                reobserved = (await client.get(API)).json()
+                assert reobserved["status"] == "VERIFYING" and reobserved["calibration"] == cal
+                repeated_case = next(c for c in reobserved["cases"] if c["prediction_id"] == case["prediction_id"])
+                assert repeated_case["evaluation_id"] == repeat["id"] and repeated_case["evaluated_at"] == out["created_at"]
+                assert repeated_case["status"] == "ELIGIBLE"
+                other = next(c for c in reobserved["cases"] if c["prediction_id"] == duplicate["prediction_id"])
+                assert other["reasons"] == ["REPEATED_OUTCOME"]
         assert report["status"] == "READY_TO_EVALUATE"
         qual = await post(client, base + "/verification")
         assert qual["status"] == ("PASSED" if should_pass else "FAILED")
-        assert qual["metrics"]["covered"] == 2 and qual["metrics"]["observed_coverage"] == "1"
-        for key in ("method", "baseline"):
-            assert qual["metrics"][key]["exact"]["mae_s"] == "10"
-            assert qual["metrics"][key]["exact"]["bias_s"] == "-10"
+        assert qual["metrics"]["covered"] == (1 if coverage_miss else 2)
+        assert qual["metrics"]["observed_coverage"] == ("1/2" if coverage_miss else "1")
+        assert qual["metrics"]["method"]["exact"]["mae_s"] == ("20" if coverage_miss else "10")
+        assert qual["metrics"]["method"]["exact"]["bias_s"] == ("-20" if coverage_miss else "-10")
+        assert qual["metrics"]["baseline"]["exact"]["mae_s"] == ("15" if coverage_miss else "10")
+        assert qual["metrics"]["baseline"]["exact"]["bias_s"] == ("-5" if coverage_miss else "-10")
         assert await post(client, base + "/verification") == qual
         clock.set(12)
         snap = await current(client)
         goal = (await client.get("/api/goal-forecast")).json()["goal"]
         goal_case = {"benchmark": "Marathon goal", "snapshot_id": snap["id"], "goal_version": goal["version_id"], "scheduled_start": "2027-03-14T08:00:00Z"}
         if not should_pass:
-            assert (await client.post(base + "/benchmarks", json=goal_case)).status_code in (409,422)
+            rejected = await client.post(base + "/benchmarks", json=goal_case)
+            assert rejected.status_code == (409 if coverage_miss else 422)
             assert (await client.get("/api/goal-forecast")).json()["status"] == "FORECAST_UNAVAILABLE"
+            before_correction = clock.now()
+            ref = observations[0]["ref"]
+            route = f"/api/activities/{ref['activity_id']}/efforts/{ref['version_id']}/{ref['candidate_id']}/context"
+            await post(client,route,{"category":"EASY_OR_UNKNOWN","actor":"Synthetic runner","note":"Corrected trial status"})
+            corrected = (await client.get(API)).json()
+            assert corrected["status"] == "STALE" and corrected["calibration"] == cal
+            assert any("OUTCOME_EVIDENCE_CHANGED" in c["reasons"] for c in corrected["cases"])
+            assert (await client.get(API,params={"as_of":before_correction})).json()["status"] == "FAILED"
             return
         assert (await client.post(base + "/benchmarks", json={**goal_case,"scheduled_start":"2027-03-13T08:00:00Z"})).status_code == 422
         target = await post(client, base + "/benchmarks", goal_case)
@@ -187,6 +223,14 @@ async def test_registered_benchmarks_to_goal_and_frozen_corrections(history, clo
         mismatch = await client.post(API+"/protocols/"+trial_protocol["id"]+"/benchmarks",json=goal_case)
         assert mismatch.status_code == 422 and "attested races" in mismatch.json()["detail"]
         assert (await client.get("/api/goal-forecast",params={"at":at})).json() == result
+        superseded = await client.get("/personal-forecast", params={"protocol_id":proto["id"]})
+        assert 'data-status="SUPERSEDED"' in superseded.text
+        goal_href = unescape(re.search(r'<a href="([^"]+)">Goal forecast as issued',superseded.text).group(1))
+        issued_page = await client.get(goal_href)
+        assert 'QUALIFIED_FORECAST' in issued_page.text
+        protocol_href = unescape(re.search(r'<a href="([^"]+)">Inspect the protocol</a>',issued_page.text).group(1))
+        assert parse_qs(urlsplit(protocol_href).query) == {"protocol_id":[proto["id"]],"as_of":[target["created_at"]]}
+        assert 'data-status="PASSED"' in (await client.get(protocol_href)).text
 
 
 async def test_public_scores_apply_strict_acquisition_without_changing_frozen_evidence(history, clock):
@@ -253,3 +297,44 @@ async def test_protocol_input_scope_and_legacy_g6_upgrade(history, clock):
     # places than the decimal length of the denominator.
     exact = Fraction(1, 2**80)
     assert Fraction(forecast_protocol.seconds(exact)) == exact
+
+
+async def test_public_ledger_honors_earlier_acquisition_in_later_identity_group(history, clock):
+    import hashlib
+    import app
+    import source_receipts
+    from prospective_evidence import evaluation_audit
+
+    async with server() as client:
+        await attested_workout(client, clock, 1, 1, 300, 1000)
+        # Received before the forecast, but its workout ends after the training cutoff.
+        future = datetime(2027,3,6,8,tzinfo=timezone.utc)
+        earlier_raw = steady(2,distance=1000,elapsed=315,start=convert_datetime_to_timestamp(future))
+        sha = hashlib.sha256(earlier_raw).hexdigest()
+        await upload(client,("other-recording.fit",earlier_raw))
+        clock.set(2)
+        snap = await current(client)
+        source = await whole(client,snap,1)
+        prediction = await post(client,"/api/validation/predictions",{"snapshot_id":snap["id"],"benchmark":"Timed trial",
+            "scheduled_start":"2027-03-03T08:00:00Z","distance_m":"1000","riegel_observation_id":source["observation_id"]})
+        assert all("raw/"+sha not in group for group in prediction["training_workout_tokens"])
+        observed, trial = await attested_workout(client,clock,3,3,310,1000)
+        saved = await post(client,"/api/validation/predictions/"+prediction["id"]+"/outcomes",
+                           {"outcome_snapshot_id":observed["id"],"outcome_observation_id":trial["observation_id"]})
+        assert saved["status"] == "QUALIFIED" and evaluation_audit(prediction,saved)["status"] == "QUALIFIED"
+        def count(report):
+            return report["strata"][0]["metrics"]["LAST_COMPARABLE"]["n"]
+        assert count((await client.get("/api/validation/backtest")).json()) == 1
+        clock.set(4)
+        at=clock.now()
+        with app.app.state.store.connect(write=True,create=True) as db:
+            db.execute("INSERT INTO activity_sources VALUES(?,?,?,?,?)",(3,"original",sha,"fit",at))
+            source_receipts.observe_group(db,3,at,{"basis":"SYNTHETIC_ALIAS","import_id":None,"issue_id":None,"review_event_ids":[]})
+        revised, = await post(client,"/api/validation/audit")
+        assert revised["status"] == "QUALIFIED" and revised["previous_id"] == saved["id"]
+        assert revised["identity_evidence"] and revised["outcome_source_group"] == saved["outcome_source_group"]
+        scored = (await client.get("/api/validation/backtest")).json()
+        assert count(scored) == 0
+        assert "FORECAST_NOT_FROZEN_BEFORE_OUTCOME_ACQUISITION" in scored["strata"][0]["outcomes"][0]["exclusions"]
+        assert (await client.get("/api/validation")).json()["evaluations"][-1] == saved
+        assert evaluation_audit(prediction,saved)["status"] == "QUALIFIED"

@@ -2,7 +2,7 @@
 from copy import deepcopy
 import json
 from uuid import uuid4
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from availability_web import e
 from planner_views import amount, detail
@@ -133,7 +133,8 @@ def forecast_page(record, receipts):
         body += f'<p>Forecast: {e(record["predicted_seconds"])} s. Evaluated interval: {e(band["lower_seconds"])}–{e(band["upper_seconds"])} s.</p>'
         q = record['qualification']
         if q.get("protocol_id"):
-            body += f'<p>Met the recorded {e(q["method"])} criteria on {e(q["metrics"]["n"])} verification workouts. <a href="/personal-forecast?protocol_id={e(q["protocol_id"])}">Inspect the protocol</a>.</p>'
+            query = urlencode({"protocol_id":q["protocol_id"], "as_of":record["viewed_at"]})
+            body += f'<p>Met the recorded {e(q["method"])} criteria on {e(q["metrics"]["n"])} verification workouts. <a href="/personal-forecast?{e(query)}">Inspect the protocol</a>.</p>'
     body += '<p>Gap: ' + (e(record['gap_seconds']) + ' seconds. ' + e(record['gap_sign']) if record['gap_seconds'] is not None else 'Unavailable until the predictor is personally evaluated with calibrated uncertainty.') + '</p>'
     body += f'<p>Optional goal review: {goal["review_date"]} · {e(record["review"]["status"])}. Viewing this page or reaching the date never changes the goal. <a href="/runner-settings">Make an explicit goal decision</a>.</p>'
     if record['snapshot']:
