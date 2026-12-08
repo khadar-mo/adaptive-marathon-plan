@@ -1,0 +1,441 @@
+"""Read-only descriptive measures from immutable coaching and outcome evidence."""
+from collections import defaultdict
+from datetime import date, timedelta
+from decimal import Decimal, localcontext
+import json
+from fractions import Fraction
+from zoneinfo import ZoneInfo
+
+import audit_provenance
+import availability
+import fitness
+import fitness_recovery
+import fm_snapshots
+import forecast_validation
+import workload_inputs as wi
+
+VERSION = "coaching-outcomes-v1"
+ZONE = ZoneInfo("Europe/London")
+
+
+def parameters(from_week=None, to_week=None, as_of=None):
+    cutoff = wi.utc(as_of or availability.now())
+    if wi.stamp(cutoff) > wi.stamp(availability.now()):
+        raise ValueError("The knowledge cutoff cannot be in the future.")
+    today = wi.stamp(cutoff).astimezone(ZONE).date()
+    last = date.fromisoformat(to_week) if to_week else today - timedelta(days=today.weekday())
+    first = date.fromisoformat(from_week) if from_week else last - timedelta(weeks=11)
+    availability.week_bounds(first.isoformat())
+    availability.week_bounds(last.isoformat())
+    if first > last or (last - first).days > 103 * 7:
+        raise ValueError("Choose an inclusive range of 1–104 Monday weeks.")
+    return first, last, cutoff
+
+
+def rate(numerator, denominator, basis, *, unknown=0):
+    with localcontext() as ctx:
+        ctx.prec = 28
+        percent = str((Decimal(numerator) * 100 / denominator).quantize(Decimal(".01"))) if denominator else None
+    return {"numerator": numerator, "denominator": denominator, "percent": percent,
+            "denominator_basis": basis, "unknown": unknown,
+            "status": "OBSERVED" if denominator else "NO_ELIGIBLE_OBSERVATIONS"}
+
+
+def payload(row):
+    return fitness.unpack(row["payload"]) if isinstance(row["payload"], bytes) else json.loads(row["payload"])
+
+
+def records(db, table, cutoff):
+    if db is None or not wi.table(db, table):
+        return []
+    values = []
+    for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid"):
+        value = payload(row)
+        clock = value.get("created_at") or value.get("received_at") or value.get("processed_at")
+        if clock and wi.stamp(clock) <= wi.stamp(cutoff):
+            values.append(value)
+    return values
+
+
+def week_of(stamp):
+    day = wi.stamp(stamp).astimezone(ZONE).date()
+    return (day - timedelta(days=day.weekday())).isoformat()
+
+
+def audit_link(week, revision):
+    return f"/audit?week={week}&version={revision}"
+
+
+def prescription_key(plan):
+    fields = ("category", "purpose", "distance_m", "start", "end", "segments", "intensity_method", "tags")
+    return sorted(wi.encoded({k: s.get(k) for k in fields}) for s in plan["sessions"])
+
+
+def chronology(closeout):
+    if not closeout:
+        return "NOT_RECORDED"
+    detailed = closeout.get("evaluation", {}).get("chronology")
+    if not detailed:
+        return "LEGACY_TIMING_NOT_ESTABLISHED"
+    states = [detailed["effective_target"]["status"], *(r["status"] for r in detailed["sessions"])]
+    return "PROSPECTIVE" if all(s == "PROSPECTIVE" for s in states) else "MIXED" if "PROSPECTIVE" in states else "RETROSPECTIVE_OR_UNESTABLISHED"
+
+
+def role(session):
+    roles = [r[5:] for r in session.get("source_refs", []) if r.startswith("role:")]
+    if len(set(roles)) == 1 and roles[0] in ("LONG_RUN", "PRIMARY_QUALITY", "SECOND_QUALITY", "EASY"):
+        return roles[0]
+    return "LONG_RUN" if session.get("category") == "LONG_RUN" else "UNKNOWN"
+
+
+def timing(session):
+    return (session.get("start") or {}).get("utc")
+
+
+class Identities:
+    """Union only saved identity evidence visible in this report, never live aliases."""
+    def __init__(self):
+        self.parents = {}
+
+    def root(self, token):
+        self.parents.setdefault(token, token)
+        if self.parents[token] != token:
+            self.parents[token] = self.root(self.parents[token])
+        return self.parents[token]
+
+    def add(self, tokens):
+        tokens = sorted(set(tokens))
+        if not tokens:
+            return None
+        roots = [self.root(t) for t in tokens]
+        owner = min(roots)
+        for key in roots:
+            self.parents[key] = owner
+        return owner
+
+
+def week_summary(week, history, closeouts, cutoff):
+    current = history[-1] if history else None
+    closed = closeouts.get((current or {}).get("closeout_id"))
+    changes = []
+    prior_target, prior_sessions = None, None
+    for plan in history:
+        if plan["status"] == "COMPLETED" or plan["active_approved_m"] is None:
+            continue
+        target, sessions = plan["active_approved_m"], prescription_key(plan)
+        distance_change = prior_target is not None and target != prior_target
+        session_change = prior_sessions is not None and sessions != prior_sessions
+        if distance_change or session_change:
+            changes.append({"event_id": plan["event_id"], "plan_revision": plan["version_id"],
+                "recorded_at": plan["created_at"], "target_changed": distance_change,
+                "session_prescription_changed": session_change, "cause": plan["cause_code"],
+                "source_url": audit_link(week, plan["version_id"])})
+        prior_target = target
+        if sessions or prior_sessions is not None:
+            prior_sessions = sessions
+    _, _, _, end = availability.week_bounds(week)
+    account = (closed or current or {}).get("accounting", {})
+    sessions = closed["sessions"] if closed else []
+    return {"week": week, "period_ended": end <= wi.stamp(cutoff),
+        "status": current["status"] if current else "NO_PLAN", "plan_revision": current["version_id"] if current else None,
+        "closeout_id": closed["version_id"] if closed else None, "closeout_revision": closed["revision"] if closed else None,
+        "source_url": audit_link(week, current["version_id"]) if current else f"/planner?week={week}",
+        "chronology": chronology(closed), "original_approved_m": (current or {}).get("original_approved_m"),
+        "approved_m": (current or {}).get("active_approved_m"), "completed_m": account.get("completed_m"),
+        "known_completed_m": account.get("known_completed_m"), "coverage": account.get("completeness", "NOT_RECORDED"),
+        "changes": changes, "sessions": sessions, "actuals": account.get("actuals", []),
+        "race_actuals": account.get("race_actuals", []), "exclusions": [],
+        "distance_fraction": (closed or {}).get("adherence", {}).get("distance_fraction")}
+
+
+def mechanical(history, schedules, recoveries, tapers, weeks):
+    plans = {p["version_id"]: p for values in history.values() for p in values}
+    session_versions = {s["version_id"]: s for p in plans.values() for s in p["sessions"]}
+    def session_root(session):
+        seen = set()
+        while session.get("previous_version_id") in session_versions and session["version_id"] not in seen:
+            seen.add(session["version_id"])
+            session = session_versions[session["previous_version_id"]]
+        return session["version_id"]
+    candidates, acknowledgements, flagged, assessed, unassessed = {}, {}, {}, set(), set()
+    for week, values in history.items():
+        for plan in values:
+            for ack in plan.get("acknowledgements", []):
+                acknowledgements[ack["acknowledgement_id"]] = {"week": week, "kind": "P0_WARNING_ACKNOWLEDGEMENT", **ack,
+                    "source_url": audit_link(week, plan["version_id"])}
+    for family, values in (("scheduling", schedules), ("recovery", recoveries), ("taper", tapers)):
+        for value in values:
+            decision = value.get("decision") or {}
+            target = plans.get(decision.get("target_approval_revision"))
+            week = value.get("week") or (target or {}).get("week")
+            if week not in weeks:
+                continue
+            if decision.get("warning_ids"):
+                key = family + ":" + decision["request_id"]
+                acknowledgements[key] = {"week": week, "kind": "SPECIFIC_WARNING_ACKNOWLEDGEMENT", "decision": decision,
+                    "version_id": value["version_id"], "source_url": f"/api/{family}/versions/{value['version_id']}" if family == "taper"
+                    else f"/api/{family}/weeks/{week}/versions/{value['version_id']}"}
+    for value in schedules:
+        week, result = value["week"], value["result"]
+        if week not in weeks:
+            continue
+        key = (week, result["candidate_id"])
+        if key in candidates:
+            continue
+        target, actual, future = (result.get(k) for k in ("target_m", "completed_m", "future_m"))
+        eligible = result["status"] == "FEASIBLE" and target is not None and actual is not None and future is not None
+        candidates[key] = {"week": week, "candidate_id": key[1], "version_id": value["version_id"],
+            "recorded_at": value["created_at"], "status": result["status"],
+            "distance_equality_checked": eligible, "distance_equality_holds": future == max(0, target - actual) if eligible else None,
+            "target_m": target, "completed_m": actual, "allocated_m": future,
+            "source_url": f"/api/scheduling/weeks/{week}/versions/{value['version_id']}"}
+        plan = plans.get(value["planner_revision_id"])
+        lookup = {s["session_id"]: s for s in (plan or {}).get("sessions", [])}
+        warning_ids = {w["source"] for w in result.get("warnings", []) if w["code"] == "SESSION_DISTANCE_REVIEW"}
+        for session in result["sessions"]:
+            frozen = lookup.get(session["session_id"])
+            root = session_root(frozen) if frozen else value["version_id"] + ":" + session["session_id"]
+            identity = (week, root)
+            if session.get("exposure", {}).get("status") == "CALCULABLE" and frozen:
+                assessed.add(identity)
+            else:
+                unassessed.add(identity)
+            if session["session_id"] in warning_ids:
+                flagged[identity] = {"week": week, "session_lineage": root, "session_id": session["session_id"],
+                    "source_url": candidates[key]["source_url"]}
+    return list(candidates.values()), list(acknowledgements.values()), list(flagged.values()), assessed, unassessed - assessed
+
+
+def report(store, *, from_week=None, to_week=None, as_of=None):
+    first, last, cutoff = parameters(from_week, to_week, as_of)
+    week_ids = [(first + timedelta(weeks=i)).isoformat() for i in range((last - first).days // 7 + 1)]
+    with store.history() as db:
+        history = defaultdict(list)
+        for value in records(db, "planner_revisions", cutoff):
+            if value["week"] in week_ids:
+                history[value["week"]].append(value)
+        closeouts = {c["version_id"]: c for c in records(db, "outcome_closeouts", cutoff)}
+        weeks = [week_summary(w, history[w], closeouts, cutoff) for w in week_ids]
+        schedules = records(db, "scheduling_versions", cutoff)
+        candidates, acknowledgements, flagged, assessed, unassessed = mechanical(history, schedules,
+            records(db, "recovery_versions", cutoff), records(db, "taper_versions", cutoff), week_ids)
+        transactions, missing_timing = {}, 0
+        for plan in (p for values in history.values() for p in values):
+            value = audit_provenance.read(db, "planner_revisions", plan["version_id"])
+            if value["status"] == "RECORDED":
+                transactions[value["transaction_id"]] = value
+            else:
+                missing_timing += 1
+        adaptation = observations(db, weeks, cutoff, first.isoformat(), last.isoformat())
+    identities = Identities()
+    for group in adaptation["identity_evidence"]:
+        identities.add(group["workout_tokens"])
+    for week in weeks:
+        for actual in week["actuals"]:
+            identities.add(actual["workout_tokens"])
+    membership = defaultdict(set)
+    for week in weeks:
+        if week["closeout_id"]:
+            for actual in week["actuals"]:
+                membership[identities.root(actual["workout_tokens"][0])].add(week["week"])
+    overlaps = set().union(*(w for w in membership.values() if len(w) > 1)) if membership else set()
+    for week in weeks:
+        if not week["closeout_id"]:
+            week["exclusions"].append("NO_EXPLICIT_CLOSEOUT")
+        if week["completed_m"] is None:
+            week["exclusions"].append("AUTHORITATIVE_DISTANCE_UNKNOWN")
+        if week["week"] in overlaps:
+            week["exclusions"].append("WORKOUT_IDENTITY_OVERLAPS_ANOTHER_WEEK")
+    paired = [w for w in weeks if not w["exclusions"] and w["approved_m"] is not None]
+    eligible = [w for w in weeks if w["approved_m"] is not None]
+    ended = [w for w in eligible if w["period_ended"]]
+    closed = [w for w in ended if w["closeout_id"]]
+    sessions = [s for w in closed for s in w["sessions"]]
+    reported = [s for s in sessions if s["outcome"] != "UNREPORTED"]
+    declared = [c for c in candidates if c["status"] in ("FEASIBLE", "CONFLICT", "IMPOSSIBLE")]
+    equalities = [c for c in candidates if c["distance_equality_checked"]]
+    scheduled_links = [s for s in reported if s["actual"] and timing(s["prescription"])]
+    moved = [s for s in scheduled_links if wi.stamp(timing(s["prescription"])).astimezone(ZONE).date()
+             != wi.stamp(s["actual"]["start_utc"]).astimezone(ZONE).date()]
+    durations = [v["elapsed_ns"] for v in transactions.values()]
+    ordered_durations = sorted(durations)
+    middle = len(durations) // 2
+    median_ns = (Decimal(ordered_durations[middle]) if len(durations) % 2 else
+                 (Decimal(ordered_durations[middle - 1]) + Decimal(ordered_durations[middle])) / 2) if durations else None
+    approved_weeks = {w["week"] for w in eligible}
+    metrics = {
+        "closed_weeks": rate(len(closed), len(ended), "Approved weeks ended by the cutoff; an unreported week is not missed."),
+        "distance_adherence": rate(sum(w["completed_m"] for w in paired), sum(w["approved_m"] for w in paired),
+            "Approved metres in explicitly closed weeks with authoritative actual totals and no cross-week identity overlap.", unknown=len(weeks) - len(paired)),
+        "changed_weeks": rate(sum(bool(w["changes"]) for w in eligible), len(eligible), "Weeks with an approved target; initial publication and closeout corrections are not changes."),
+        "warning_acknowledgement_weeks": rate(len({a["week"] for a in acknowledgements} & approved_weeks), len(eligible), "Approved weeks; only deliberate recorded warning decisions count, not passive views or ordinary approval."),
+        "meaningful_conflicts": rate(sum(c["status"] in ("CONFLICT", "IMPOSSIBLE") for c in declared), len(declared),
+            "Distinct assessed scheduling candidates; unscheduled P0 CONFLICT and uncertain feasibility are excluded.", unknown=len(candidates) - len(declared)),
+        "distance_equality_violations": rate(sum(not c["distance_equality_holds"] for c in equalities), len(equalities), "FEASIBLE scheduling candidates with known target, actual and allocated metres."),
+        "flagged_sessions": rate(sum((s["week"], s["session_lineage"]) in assessed for s in flagged), len(assessed), "Distinct week + stored session ancestry with calculable preceding-session history; repeat approvals and revisions of the same session count once. Flags without established ancestry remain in the evidence list, outside the rate.", unknown=len(unassessed)),
+        "explicitly_missed": rate(sum(s["outcome"] == "MISSED" for s in reported), len(reported), "Reported session outcomes in closed weeks; unreported sessions are excluded.", unknown=len(sessions) - len(reported)),
+        "different_date_completion": rate(len(moved), len(scheduled_links), "Linked completed/shortened sessions with an exact prescribed start; compares London dates, not within-day lateness.", unknown=sum(bool(s["actual"]) and not timing(s["prescription"]) for s in reported)),
+    }
+    for selected_role in ("LONG_RUN", "PRIMARY_QUALITY"):
+        selected = [s for s in reported if role(s["prescription"]) == selected_role]
+        metrics[selected_role.lower() + "_completion"] = rate(sum(s["outcome"] == "COMPLETED" for s in selected), len(selected),
+            "Reported outcomes with this explicit recorded role; completion means the reported distance outcome, not proof of intensity or adaptation.",
+            unknown=sum(role(s["prescription"]) == selected_role and s["outcome"] == "UNREPORTED" for s in sessions))
+    result = {"schema_version": VERSION, "from_week": first.isoformat(), "to_week": last.isoformat(), "knowledge_as_of": cutoff,
+        "metrics": metrics, "weeks": weeks, "candidate_observations": candidates, "warning_decisions": acknowledgements,
+        "flagged_sessions": flagged, "session_role_unknown": sum(role(s["prescription"]) == "UNKNOWN" for s in sessions),
+        "chronology": {kind: sum(w["chronology"] == kind for w in weeks) for kind in sorted({w["chronology"] for w in weeks})},
+        "computation": {"observed_transactions": len(durations), "minimum_ns": min(durations) if durations else None,
+            "maximum_ns": max(durations) if durations else None, "median_ns": str(median_ns) if median_ns is not None else None,
+            "legacy_records_without_timing": missing_timing, "scope": "Enclosing computation/write transactions, deduplicated by recorded transaction ID; not per-solver benchmarks."},
+        "adaptation": adaptation, "causal_benefit": "NOT_ESTABLISHED",
+        "interpretation": "Descriptive observations only. Comparison design and longer follow-up are required to establish coaching benefit. Unknown evidence is never zero or a missed session.",
+        "identity_policy": "Selected immutable closeouts and frozen source identities at the knowledge cutoff; no live alias substitutions."}
+    return {**result, "report_hash": availability.digest(result)}
+
+
+def observations(db, weeks, cutoff, first, last):
+    identities, snapshots, versions, fitness_points, identity_evidence, retractions = Identities(), {}, [], {}, [], []
+    if wi.table(db, "fm_snapshots"):
+        for row in db.execute("SELECT * FROM fm_snapshots ORDER BY rowid"):
+            if any(wi.stamp(row[k]) > wi.stamp(cutoff) for k in ("created_at", "knowledge_cutoff", "event_cutoff")):
+                continue
+            result = fitness.unpack(row["result"])
+            header = fm_snapshots.header(row)
+            order = (wi.stamp(row["knowledge_cutoff"]), wi.stamp(row["created_at"]), len(snapshots))
+            snapshots[row["id"]] = (dict(row), result)
+            for actual in result["planner"]["actuals"]:
+                identities.add(actual["workout_tokens"])
+                identity_evidence.append({"snapshot_id": row["id"], "workout_tokens": actual["workout_tokens"]})
+                versions.append((order, actual, header))
+            for kind in ("excluded", "unassigned", "processing_gaps"):
+                for excluded in result["planner"].get(kind, []):
+                    if excluded.get("activity_id") is not None:
+                        retractions.append((order, excluded, header))
+            week = week_of((wi.stamp(row["event_cutoff"]) - timedelta(microseconds=1)).isoformat())
+            if first <= week <= last:
+                key = (week, row["config_version"])
+                if key not in fitness_points or order > fitness_points[key][0]:
+                    fitness_points[key] = (order, header, result["fitness"])
+    selected = {}
+    for order, actual, header in sorted(versions, key=lambda item: item[0]):
+        key = identities.root(actual["workout_tokens"][0])
+        selected[key] = (actual, header, order)
+    excluded = []
+    for order, exclusion, header in retractions:
+        for key, (actual, _, selected_order) in list(selected.items()):
+            if exclusion["activity_id"] in actual["identity"]["member_ids"] and order > selected_order:
+                del selected[key]
+                excluded.append({"activity_id": exclusion["activity_id"], "reason": "LATER_SNAPSHOT_EXCLUDES_PREVIOUS_ACTUAL",
+                    "evidence": exclusion, "source_url": f"/api/snapshots/{header['id']}/planner"})
+    # Latest recorded source identity is selected before period filtering, so a
+    # corrected start or donor merge cannot leave an older copy in this range.
+    selected = {key: pair[:2] for key, pair in selected.items() if first <= week_of(pair[0]["start_utc"]) <= last}
+    members = {member: key for key, (actual, _) in selected.items() for member in actual["identity"]["member_ids"]}
+    benchmarks, unpacked = [], {}
+    for key, (actual, header) in sorted(selected.items()):
+        snapshot_id = header["id"]
+        if snapshot_id not in unpacked:
+            unpacked[snapshot_id] = fitness.unpack(snapshots[snapshot_id][0]["inputs"])
+        candidates = [o for o in unpacked[snapshot_id]["observations"]
+            if o["ref"]["activity_id"] == actual["activity_id"] and o["canonical_version_id"] == actual["canonical_version_id"]
+            and o["candidate"]["kind"] == "WHOLE_ACTIVITY"]
+        qualified = [o for o in candidates if o["qualification"]["comparison_eligible"] and not o["unavailable_reasons"]]
+        if not qualified:
+            excluded.append({"activity_id": actual["activity_id"], "reason": "NO_QUALIFIED_WHOLE_WORKOUT_BENCHMARK",
+                "source_url": f"/api/snapshots/{snapshot_id}/activities/{actual['activity_id']}"})
+            continue
+        # A whole workout is one outcome even when several source-distance selectors cite it.
+        observation = min(qualified, key=lambda o: o["id"])
+        compact = forecast_validation.compact_observation(observation)
+        provenance, qualification = compact["provenance"], compact["qualification"]
+        declaration = qualification["qualification"]
+        benchmarks.append({"workout_identity": key, "activity_id": actual["activity_id"], "observed_at": actual["end_utc"],
+            "known_at": header["created_at"], "snapshot_id": snapshot_id, "observation_id": observation["id"],
+            "canonical_version_id": actual["canonical_version_id"], "source_version_id": actual["source_version_id"],
+            "distance_m": str(Decimal(compact["distance_m"]).normalize()), "elapsed_seconds": compact["elapsed_coordinate_s"],
+            "category": provenance["category"], "protocol": provenance.get("protocol"),
+            "rest_state": declaration.get("rest_state", "UNKNOWN"), "control_state": declaration.get("control_state", "UNKNOWN"),
+            "qualification": qualification, "snapshot_kind": header["kind"],
+            "source_url": f"/api/snapshots/{snapshot_id}/activities/{actual['activity_id']}"})
+    fitness_rows = []
+    for (week, _), (_, header, state) in sorted(fitness_points.items()):
+        for window in state["cs_candidate"]["windows"]:
+            primary = window["primary"]
+            fitness_rows.append({"week": week, "observed_at": header["event_cutoff"], "known_at": header["created_at"],
+                "snapshot_id": header["id"], "snapshot_kind": header["kind"], "config_version": state["config_version"],
+                "model_code": state["lineage"]["upstream"]["g4"], "window_days": window["days"],
+                "cs_mps": str(primary["cs_mps"]) if primary.get("cs_mps") is not None else None,
+                "status": primary["status"], "flags": primary["flags"], "personal_validity": "NOT_VALIDATED",
+                "source_url": f"/api/snapshots/{header['id']}"})
+    context = fitness_recovery.records_at(db, cutoff, cutoff) if db is not None else []
+    subjective, reports, reported_workouts = [], [], set()
+    for value in context:
+        if value["kind"] not in ("post_run", "preweek"):
+            continue
+        identity = members.get(value.get("activity_id"))
+        week = value.get("week") if value["kind"] == "preweek" else week_of(selected[identity][0]["start_utc"]) if identity else None
+        if week is None or not first <= week <= last:
+            continue
+        if identity:
+            reported_workouts.add(identity)
+        source_url = f"/api/context/records/{value['record_id']}?as_of={cutoff.replace('+', '%2B')}"
+        reports.append({"week": week, "record_id": value["record_id"], "version_id": value["version_id"],
+            "kind": value["kind"], "activity_id": value.get("activity_id"), "reported_at": value["reported_at"],
+            "known_at": value["known_at"], "source_url": source_url, "notes": value.get("notes"),
+            "attention": value.get("attention"), "missing_reason": value.get("missing_reason")})
+        for metric in ("rpe", "fatigue", "soreness"):
+            rating = value.get("ratings", {}).get(metric)
+            if rating:
+                subjective.append({"week": week, "record_id": value["record_id"], "version_id": value["version_id"],
+                    "kind": value["kind"], "source": value["source"], "metric": metric, "scale_version": rating["scale_version"],
+                    "scale": rating["scale_definition"], "value": rating["value"], "observed_at": value["reported_at"],
+                    "known_at": value["known_at"], "source_url": source_url})
+    races, race_seen = [], set()
+    for week in weeks:
+        for actual in week["race_actuals"]:
+            identities.add(actual["workout_tokens"])
+    for week in weeks:
+        for actual in week["race_actuals"]:
+            key = identities.add(actual["workout_tokens"])
+            key = identities.root(key)
+            if key in race_seen:
+                continue
+            race_seen.add(key)
+            races.append({"week": week["week"], "activity_id": actual["activity_id"], "canonical_version_id": actual["canonical_version_id"],
+                "distance_m": actual["distance_m"], "elapsed_seconds": actual["measures"].get("elapsed_seconds"),
+                "observed_at": actual["end_utc"], "source_url": actual["source_url"],
+                "qualification": "EXPLICIT_RACE_LINK; comparison eligibility is assessed separately from the link."})
+    return {"identity_evidence": identity_evidence, "benchmarks": benchmarks, "benchmark_series": series(benchmarks,
+                ("distance_m", "category", "protocol", "rest_state", "control_state"), "elapsed_seconds"),
+        "fitness_estimates": fitness_rows, "fitness_stability": series(fitness_rows,
+            ("config_version", "model_code", "window_days", "snapshot_kind"), "cs_mps"),
+        "subjective": subjective, "subjective_series": series(subjective, ("kind", "source", "metric", "scale_version"), "value"),
+        "feedback_reports": reports, "feedback_coverage": rate(len(reported_workouts), len(selected),
+            "Accepted independent running workouts observed in saved snapshots; this is not an assertion of complete import coverage."),
+        "recorded_races": races, "exclusions": excluded,
+        "methods": {"benchmarks": "One latest frozen whole-workout source per recorded identity, same distance/category/protocol and rest/control declarations. Qualification is recorded evidence, not external validation.",
+            "fitness": "Latest recorded snapshot per cutoff week and config; compare only matching model code, lookback and snapshot kind. CS is an unvalidated candidate, not measured physiological improvement.",
+            "subjective": "Latest revision of each report known at the cutoff; compare only identical source, kind, metric and scale version. Missing ratings are not zero.",
+            "difference": "Last minus first observed value; no adjustment for confounding and no causal attribution."}}
+
+
+def series(rows, fields, measurement):
+    groups = defaultdict(list)
+    for row in rows:
+        groups[tuple(row.get(field) for field in fields)].append(row)
+    result = []
+    for key, values in sorted(groups.items(), key=lambda item: str(item[0])):
+        values.sort(key=lambda r: (wi.stamp(r["observed_at"]), wi.stamp(r["known_at"]), r["source_url"]))
+        known = [(r, Fraction(str(r[measurement]))) for r in values if r[measurement] is not None]
+        with localcontext() as ctx:
+            ctx.prec = 256
+            difference = str(known[-1][1] - known[0][1]) if len(known) > 1 else None
+        result.append({"group": dict(zip(fields, key)), "measurement": measurement, "n": len(known),
+            "unknown": len(values) - len(known), "first": str(known[0][1]) if known else None,
+            "last": str(known[-1][1]) if known else None, "last_minus_first": difference,
+            "minimum": str(min(n for _, n in known)) if known else None,
+            "maximum": str(max(n for _, n in known)) if known else None,
+            "status": "OBSERVED_DIFFERENCE" if difference is not None else "NEED_TWO_COMPARABLE_OBSERVATIONS",
+            "observations": values})
+    return result

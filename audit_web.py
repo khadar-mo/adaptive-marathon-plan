@@ -140,7 +140,8 @@ def page(request: Request, week: str | None = None, version: str | None = None,
     state = call(planner.read, store, week)
     body = (f'<form method="get"><label>Week beginning Monday<input type="date" name="week" value="{e(week)}" required></label>'
         f'<label>Known by (optional UTC timestamp)<input name="as_of" value="{e(as_of)}"></label><button>Inspect week</button></form>'
-        f'<p><a href="/planner?week={week}">Weekly planner</a> · <a href="/validation">Predictions and qualified outcomes</a></p>')
+        f'<p><a href="/planner?week={week}">Weekly planner</a> · <a href="/validation">Predictions and qualified outcomes</a> · '
+        f'<a href="/coaching-outcomes?to_week={week}{"&amp;as_of=" + e(as_of) if as_of else ""}">Coaching outcomes over time</a></p>')
     if not state["current"]:
         return views.page("Plan audit and outcomes", body + '<p>No saved plan for this week.</p>')
     audit = call(plan_audit.explain_plan, store, week, identity=version, as_of=as_of or None)
@@ -166,7 +167,7 @@ def page(request: Request, week: str | None = None, version: str | None = None,
         ("Warnings, evidence and alternatives", "warnings_and_alternatives"), ("Ordered decisions, actors and reasons", "decisions"),
         ("Specific approvals", "approvals"), ("Specific warning acknowledgements", "acknowledgements"),
         ("Original code and computation timing", "original_computation"), ("Input event delivery and material changes", "input_handlings"),
-        ("Frozen predictions and qualified outcomes", "prospective_ledger"), ("Monitoring and validity", "evidence_status")):
+        ("Frozen predictions and qualified outcomes", "prospective_ledger"), ("Weekly monitoring counters", "monitoring"), ("Evidence validity", "evidence_status")):
         body += detail(title, audit[key])
     body += '<h2>Immutable plan history</h2><ul>' + ''.join(f'<li><a href="/audit?week={week}&version={r["id"]}">Revision {r["revision"]}</a></li>' for r in state["versions"]) + '</ul>'
     if version or as_of:
