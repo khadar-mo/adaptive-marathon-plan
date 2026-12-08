@@ -307,6 +307,11 @@ async def test_new_feedback_background_pending_lifetime_stale_consent_and_retry(
         assert (await client.get(base)).json()['current']==pain
         handling=(await client.get('/api/planner/input-refresh',params={'week':week})).json()['handlings'][0]
         assert handling['handler_inputs']['P5']['status']=='RECOVERY_RESPONSE_RECORDED'
+        audit=(await client.get('/api/audit/weeks/'+week)).json()
+        assert audit['input_handlings'][-1]=={k:v for k,v in handling.items() if k!='id'}
+        replay=(await client.get('/api/audit/weeks/'+week+'/replay')).json()
+        assert replay['status']=='IDENTICAL',replay
+        assert {'recovery_versions','scheduling_versions','planner_input_handlings'} <= {r['family'] for r in replay['checks']}
 
 
 async def test_recovery_failure_rolls_back_p0_p3_p4_and_pending_proposal(history,monkeypatch):

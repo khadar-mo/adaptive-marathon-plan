@@ -260,6 +260,12 @@ async def test_w4_80_to_60_48_40_and_existing_recovery_policy_survives_calendar_
         assert (await client.get('/api/recovery/weeks/' + week + '/versions/' + recovery['version_id'])).json() == recovery
         for path, record in (('/api/recovery/weeks/' + week, response), ('/api/planner/weeks/' + week, current), ('/api/scheduling/weeks/' + week, schedule)):
             assert (await client.get(path + '/versions/' + record['version_id'] + '/replay')).json()['status'] == 'IDENTICAL'
+        audit = (await client.get('/api/audit/weeks/' + week)).json()
+        assert audit['arithmetic']['original_approved_m'] == 80000 and audit['arithmetic']['current_approved_m'] == 48000
+        assert audit['input_handlings'] and audit['preparation_receipts']
+        replay = (await client.get('/api/audit/weeks/' + week + '/replay')).json()
+        assert replay['status'] == 'IDENTICAL', replay
+        assert {'taper_versions', 'recovery_versions', 'scheduling_versions', 'preparation_receipts'} <= {r['family'] for r in replay['checks']}
 
 
 @pytest.mark.parametrize('affected_week', ['2027-03-01', '2027-03-08'])

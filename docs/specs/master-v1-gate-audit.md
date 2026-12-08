@@ -9,6 +9,40 @@ The earlier *Adaptive Planning Engine Specification.pages* (16 November 2026)
 supplies the functional context; the master document controls technical details.
 This report records implementation evidence, not changes to either specification.
 
+## Current status — 8 December 2026
+
+The baseline sections below retain their original dates and milestone identities.
+Current software implementation covers G0–G6 and P0–P7. P7 audit/outcomes belongs
+to issue #26; its PR records final independent review and full CI evidence. The
+[P7 ten-item report](p7-acceptance.md) and [A/M/W requirement map](p7-requirement-map.md)
+record exact source/decision replay, explicit immutable closeout, and public
+API/browser evidence. P7 does not authorize deployment or release.
+
+The runner confirmed all ten Garmin comparisons passed on 26 November 2026.
+Earlier blanket manual UNVERIFIED statements are historical and no longer imply
+those comparisons remain outstanding. Individual physiological validity, personal
+predictive validity, athlete acceptance of each runtime choice, and causal benefit
+remain separate and unverified. Original frozen snapshots keep the labels they
+contained when recorded.
+
+| Original milestone identity | Current software status |
+|---|---|
+| 1. Garmin connection | Delivered; recorded runner comparison passed |
+| 2. Historical import | Delivered; recorded runner comparison passed |
+| 3. Activity dashboard | Delivered; recorded runner comparison passed |
+| 4. Fastest-effort extraction | G2 delivered, with source/QC/continuous-effort inspection |
+| 5. Fitness model | G3–G6 delivered; personal physiological/predictive validity remains unverified |
+| 6. Workout classification | Observed provenance/taxonomy and P3 candidate integration delivered |
+| 7. Planning engine | P0–P3 delivered; explicit target approval and immutable revisions |
+| 8. Flexible scheduling | P4 delivered; exact approved metres or explained conflict |
+| 9. Adaptive coaching | P5 delivered; P7 closeout/audit implemented, with exact-head review/CI recorded in its PR |
+| 10. Golden-path forecasting | P6 evidence/forecast boundary delivered; personal prediction stays unavailable/experimental until qualified |
+
+A23/M08 have actual Garmin/FIT duplicate ingress and explicit identity-resolution
+tests. A synthetic Garmin/Strava identity contract is not a delivered persistent
+Strava integration. Live persistent Strava remains externally blocked under
+provider policy in #33, so parent #15 stays open.
+
 ## Existing implementation
 
 The Python application uses one loopback FastAPI process, SQLite and an immutable,
@@ -106,9 +140,10 @@ for explicit offline recompute and excluded from current G2 bests until upgraded
 The [dated G1 correction](g1-acceptance.md#4-components-and-stable-interfaces)
 supersedes earlier G0/G1 wording that treated a message-written clock as a span end.
 
-**Human/scientific validation for G0/G1/G2 remains UNVERIFIED.** Software merge is
-not a claim that those validation gates passed. G3 workload, G4 candidate estimators
-and #30 provenance classification follow the G2 software merge and preserve that status.
+**Historical validation statement, superseded in part on 26 November:** the runner
+subsequently confirmed all ten Garmin comparisons passed. Scientific and individual
+predictive validation remain unverified. The current-status section separates that
+human evidence from software delivery and scientific claims.
 
 G3 software is implemented by #18: accepted canonical whole-session rolling
 7/28/56-day exposure, separate FM END/planner START weeks, longest-run/L30 evidence,

@@ -431,6 +431,8 @@ def save_in_db(db, week, raw, *, at=None, progression=None, scheduling=None, rec
         row = db.execute("SELECT payload FROM planner_revisions WHERE event_id=?", (replay["id"],)).fetchone()
         return {"record": json.loads(row[0]), "replayed": True}
     prior = current(db, week)
+    if prior and prior["status"] == "COMPLETED":
+        raise Conflict("This week is closed. Record an explicit closeout correction; its prescription cannot be reopened or edited.")
     if event.expected_revision != (prior["version_id"] if prior else None):
         raise Conflict("The plan changed. Reload its current revision before deciding.")
     if (isinstance(event, Approval) and (prior or {}).get("proposal")
@@ -490,5 +492,9 @@ def replay(store, week, identity):
         row = db.execute("SELECT inputs FROM planner_revisions WHERE id=?", (identity,)).fetchone()
         event = db.execute("SELECT payload,received_at FROM planner_events WHERE id=?", (record["event_id"],)).fetchone()
         prior = version(db, week, record["previous_revision_id"]) if record["previous_revision_id"] else None
-        rebuilt = reduce(week, prior, EVENT.validate_python(json.loads(event["payload"])), json.loads(row[0]), record["event_id"], event["received_at"])
+        if json.loads(event["payload"]).get("action") == "CLOSE_WEEK":
+            from outcomes import close_plan
+            rebuilt = close_plan(prior, json.loads(row[0])["closeout"], record["event_id"], event["received_at"])
+        else:
+            rebuilt = reduce(week, prior, EVENT.validate_python(json.loads(event["payload"])), json.loads(row[0]), record["event_id"], event["received_at"])
     return {"version_id": identity, "status": "IDENTICAL" if rebuilt == record else "MISMATCH"}
