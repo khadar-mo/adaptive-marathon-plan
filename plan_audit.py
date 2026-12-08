@@ -9,6 +9,7 @@ import baseline
 import fitness
 import fm_snapshots
 import forecast_validation
+import goal_forecast
 import outcomes
 import planner
 import progression
@@ -95,17 +96,33 @@ def export(store, week, *, identity=None, as_of=None):
                 if _known(_payload(r), horizon) and week in (_payload(r).get("weeks") or
                     [w["week"] for w in _payload(r).get("result", {}).get("weeks", [])])] if wi.table(db, table) else []
         source_ids = {s for r in artifacts["planner_input_handlings"] for s in _payload(r)["source_ids"]}
+        taper_ids = {r["id"] for r in artifacts["taper_versions"]}
+        preparation = []
+        if wi.table(db, "preparation_receipts"):
+            for row in db.execute("SELECT * FROM preparation_receipts WHERE rowid<=? ORDER BY rowid", (boundary("preparation_receipts"),)):
+                value = _payload(row)
+                review = value["goal_review"]
+                if _known(value, horizon) and (row["source_id"] in source_ids or value["taper_version"] in taper_ids
+                        or review and review["goal"]["version_id"] == plan["source_versions"]["goal"]):
+                    preparation.append(dict(row))
+        source_ids.update(r["source_id"] for r in preparation)
         receipts = [dict(r) for r in db.execute("SELECT * FROM planner_input_receipts WHERE week=?", (week,)) if r["source_id"] in source_ids] if wi.table(db, "planner_input_receipts") else []
         sources = [dict(db.execute("SELECT * FROM planner_input_sources WHERE id=?", (key,)).fetchone()) for key in sorted(source_ids)]
         _, _, first, last = availability.week_bounds(week)
         predictions = [_payload(r) for r in db.execute("SELECT payload FROM fm_predictions WHERE rowid<=? ORDER BY rowid", (boundary("fm_predictions"),))
             if _known(_payload(r), horizon) and first <= wi.stamp(_payload(r)["scheduled_start"]) < last] if wi.table(db, "fm_predictions") else []
+        reviews = [_payload(r)["goal_review"] for r in preparation if _payload(r)["goal_review"]]
+        for review in reviews:
+            if review["prediction"] and review["prediction"]["id"] not in {p["id"] for p in predictions}:
+                predictions.append(review["prediction"])
         ids = {p["id"] for p in predictions}
         evaluations = [_payload(r) for r in db.execute("SELECT payload FROM fm_evaluations WHERE rowid<=? ORDER BY rowid", (boundary("fm_evaluations"),))
             if _payload(r)["prediction_id"] in ids and _known(_payload(r), horizon)] if wi.table(db, "fm_evaluations") else []
         snapshot_ids = {json.loads(r["payload"])["snapshot_id"] for r in chain}
         snapshot_ids.update(p["snapshot_id"] for p in predictions)
         snapshot_ids.update(e["outcome_snapshot_id"] for e in evaluations)
+        snapshot_ids.update(e["revision_snapshot_id"] for e in evaluations if e.get("revision_snapshot_id"))
+        snapshot_ids.update(r["snapshot"]["id"] for r in reviews if r["snapshot"])
         for table, rows in artifacts.items():
             for row in rows:
                 snapshot_ids.update(_snapshot_refs(table, _payload(row)))
@@ -119,12 +136,13 @@ def export(store, week, *, identity=None, as_of=None):
         provenance["fm_snapshots"] = {key: audit_provenance.read(db, "fm_snapshots", key) for key in sorted(snapshot_ids)}
         for family, values in (("fm_predictions", predictions), ("fm_evaluations", evaluations)):
             provenance[family] = {value["id"]: audit_provenance.read(db, family, value["id"]) for value in values}
+        provenance["preparation_receipts"] = {r["source_id"]: audit_provenance.read(db, "preparation_receipts", r["source_id"]) for r in preparation}
     result = {"schema_version": VERSION, "week": week, "plan_revision": plan["version_id"],
         "knowledge_as_of": horizon, "mode": "FROZEN_VERSION" if identity else "AS_KNOWN_RECORDS",
         "recorded_sequence_boundary": {"plan_event_sequence": chain[-1]["revision"],
             "artifact_frontier": frontier, "status": "RECORDED" if frontier is not None else "TIMESTAMP_ONLY_LEGACY" if identity else "AS_OF_TIMESTAMP"},
         "plan_revisions": chain, "events": events, "artifacts": artifacts, "snapshots": snapshots,
-        "input_delivery": {"sources": sources, "receipts": receipts},
+        "input_delivery": {"sources": sources, "receipts": receipts, "preparation_receipts": preparation},
         "prospective_ledger": {"predictions": predictions, "evaluations": evaluations,
             "evaluation_audits": [evaluation_audit(next(p for p in predictions if p["id"] == value["prediction_id"]), value) for value in evaluations],
             "personal_validity": "NOT_VALIDATED", "causal_benefit": "NOT_ESTABLISHED"},
@@ -171,6 +189,7 @@ def explain_plan(store, week, *, identity=None, as_of=None):
         "original_computation": bundle["original_computation"], "closeout": closeout,
         "prospective_ledger": bundle["prospective_ledger"],
         "input_handlings": [json.loads(r["payload"]) for r in bundle["artifacts"]["planner_input_handlings"]],
+        "preparation_receipts": [json.loads(r["payload"]) for r in bundle["input_delivery"]["preparation_receipts"]],
         "monitoring": {"plan_revision_count": len(bundle["plan_revisions"]),
             "conflict_revision_count": sum(json.loads(r["payload"])["status"] == "CONFLICT" for r in bundle["plan_revisions"]),
             "acknowledgement_count": len(acknowledgements),
@@ -216,6 +235,11 @@ def replay(store, week, *, identity=None, as_of=None):
         same = (key == evaluation["id"] and evaluation["previous_id"] == previous_evaluation.get(evaluation["prediction_id"])
                 and observation is not None and forecast_validation.compact_observation(observation) == evaluation["outcome"]
                 and observation["candidate"]["elapsed_coordinate_s"] == evaluation["observed_seconds"])
+        if evaluation.get("revision_snapshot_id"):
+            revision = next(s for s in bundle["snapshots"] if s["header"]["id"] == evaluation["revision_snapshot_id"])
+            selected = next((a for a in revision["inputs"]["g5"]["workload"]["activities"]
+                             if a["activity_id"] == evaluation["outcome"]["ref"]["activity_id"]), None)
+            same = same and selected is not None and selected["selection"] == evaluation["selection_evidence"]
         checks.append({"family": "fm_evaluations", "version_id": evaluation["id"], "status": "IDENTICAL" if same else "MISMATCH",
                        "check": "FROZEN_DECISION_IDENTITY_CHAIN_AND_OUTCOME_SOURCE"})
         previous_evaluation[evaluation["prediction_id"]] = evaluation["id"]
@@ -225,12 +249,25 @@ def replay(store, week, *, identity=None, as_of=None):
             identity_hash = wi.digest if family == "planner_input_handlings" else digest
             checks.append({"family": family, "version_id": row["id"], "check": "FROZEN_RECORD_IDENTITY",
                 "status": "IDENTICAL" if identity_hash({k: v for k, v in record.items() if k != "version_id"}) == row["id"] else "MISMATCH"})
+    for row in bundle["input_delivery"]["preparation_receipts"]:
+        record = json.loads(row["payload"])
+        source = next(s for s in bundle["input_delivery"]["sources"] if s["id"] == row["source_id"])
+        same = (wi.digest({"source": source["source"], "source_key": source["source_key"]}) == row["source_id"]
+                and record["source_id"] == row["source_id"] and record["processed_at"] == row["processed_at"])
+        review = record["goal_review"]
+        if review:
+            snapshot = next((s["result"] for s in bundle["snapshots"] if review["snapshot"] and s["header"]["id"] == review["snapshot"]["id"]), None)
+            calculated = goal_forecast.calculate(review["goal"], snapshot, review["prediction"])
+            same = same and all(review.get(k) == v for k, v in calculated.items())
+        checks.append({"family": "preparation_receipts", "version_id": row["source_id"],
+            "check": "FROZEN_SOURCE_RECEIPT_AND_OPTIONAL_GOAL_REVIEW", "status": "IDENTICAL" if same else "MISMATCH"})
     with store.history() as db:
         for family, records in bundle["original_computation"].items():
             for key, metadata in records.items():
                 if metadata["status"] != "RECORDED":
                     continue
-                row = db.execute(f"SELECT * FROM {family} WHERE id=?", (key,)).fetchone()
+                column = "source_id" if family == "preparation_receipts" else "id"
+                row = db.execute(f"SELECT * FROM {family} WHERE {column}=?", (key,)).fetchone()
                 same = row is not None and audit_provenance.record_hash(dict(row)) == metadata["frozen_record_sha256"]
                 checks.append({"family": family, "version_id": key, "check": "ORIGINAL_TRANSACTION_INTEGRITY",
                                "status": "IDENTICAL" if same else "MISMATCH"})

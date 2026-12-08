@@ -66,6 +66,13 @@ async def test_due_taper_creates_missing_weeks_even_when_frozen_inputs_are_uncha
         assert all(w['status'] == 'PENDING_APPROVAL' and w['active_approved_m'] is None for w in record['result']['weeks'])
         due = [r for r in first['preparation'] if r['scheduled_date'] == policy['weeks'][0]]
         assert len(due) == 1 and due[0]['taper_version'] == record['version_id']
+        audit_path='/api/audit/weeks/'+policy['weeks'][0]
+        audit=(await client.get(audit_path)).json()
+        assert due[0] in audit['preparation_receipts']
+        goal_review=next(r for r in audit['preparation_receipts'] if r['goal_review'])
+        assert goal_review['goal_review']['goal']['target_duration_s']==9000
+        assert goal_review['goal_review']['status']=='FORECAST_UNAVAILABLE'
+        assert (await client.get(audit_path+'/replay')).json()['status']=='IDENTICAL'
         assert all(r['status'] in ('NO_OP', 'NO_RELEVANT_INPUT') for r in first['handlings'])
         await post(client, '/api/planner/input-refresh', {})
         assert (await client.get('/api/taper')).json()['current'] == record
@@ -75,6 +82,7 @@ async def test_due_taper_creates_missing_weeks_even_when_frozen_inputs_are_uncha
         await post(client, '/api/planner/input-refresh', {})
         assert (await client.get('/api/taper')).json()['current'] == record
         assert (await client.get('/api/taper/versions/' + record['version_id'] + '/replay')).json()['status'] == 'IDENTICAL'
+        assert (await client.get(audit_path)).json()['preparation_receipts']==audit['preparation_receipts']
 
 
 async def test_due_discovery_failure_rolls_back_targets_and_recovers_once(history, monkeypatch):

@@ -203,3 +203,71 @@ async def test_posthoc_current_target_is_not_labelled_wholly_prospective(history
         assert closed['evaluation']['kind']==('RETROSPECTIVE_RECONSTRUCTION' if posthoc_target else 'PROSPECTIVE_OBSERVATION'),closed['evaluation']
         assert ('TARGET_NOT_APPROVED_BEFORE_WEEK' in closed['evaluation']['chronology']['effective_target']['reasons'])==posthoc_target
         assert (await c.get('/api/audit/weeks/'+week+'/replay')).json()['status']=='IDENTICAL'
+
+@pytest.mark.anyio
+async def test_selection_revision_snapshot_is_a_required_joined_dependency(history, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import app, availability, canonical, context_data, fitness, source_receipts, storage
+    import workload_inputs as wi
+    from demo_recordings import convert_datetime_to_timestamp
+    from test_fit_import import upload
+    from test_fitness import steady
+    from test_validation import current as capture, whole, label
+    from test_planner import proposal
+    base=datetime.now(timezone.utc).replace(microsecond=0)+timedelta(seconds=2)
+    train,target=base-timedelta(days=1),base+timedelta(days=1)
+    week=(target.date()-timedelta(days=target.weekday())).isoformat()
+    def clock(value):
+        stamp=value.isoformat(timespec='microseconds')
+        for module,name in [(wi,'now'),(availability,'now'),(canonical,'knowledge_time'),(storage,'now'),(context_data,'now')]:
+            monkeypatch.setattr(module,name,lambda:stamp)
+        return stamp
+    clock(base)
+    async with server() as client:
+        await upload(client,('review-train.fit',steady(0,elapsed=300,start=convert_datetime_to_timestamp(train))))
+        first=await capture(client)
+        source=await whole(client,first,1)
+        await label(client,source['ref'])
+        before=await capture(client)
+        source=await whole(client,before,1)
+        prediction=await post(client,'/api/validation/predictions',{'snapshot_id':before['id'],'benchmark':'Independent heldout review','scheduled_start':target.isoformat(),'distance_m':'1000','kind':'PROSPECTIVE','riegel_observation_id':source['observation_id']})
+        path='/api/planner/weeks/'+week
+        pending=(await post(client,path+'/events',proposal(before)))['record']
+        await post(client,path+'/events',{'action':'APPROVE_TARGET','request_id':'review-target-consent','expected_revision':pending['version_id'],'candidate_id':pending['proposal']['candidate_id'],'option_id':'manual','confirm':True,'actor':'Synthetic reviewer','reason':'Explicit audit fixture only'})
+        evaluated_at=clock(base+timedelta(days=2))
+        await upload(client,('review-outcome.fit',steady(1,elapsed=320,start=convert_datetime_to_timestamp(target))))
+        snap=await capture(client)
+        actual=await whole(client,snap,2)
+        await label(client,actual['ref'])
+        snap=await capture(client)
+        actual=await whole(client,snap,2)
+        qualified=await post(client,'/api/validation/predictions/'+prediction['id']+'/outcomes',{'outcome_snapshot_id':snap['id'],'outcome_observation_id':actual['observation_id']})
+        assert qualified['status']=='QUALIFIED', qualified
+        audit='/api/audit/weeks/'+week
+        early=(await client.get(audit+'/export',params={'as_of':evaluated_at})).json()
+        assert [e['status'] for e in early['prospective_ledger']['evaluations']]==['QUALIFIED']
+        clock(base+timedelta(days=3))
+        from test_fit_import import zipped
+        from test_imports import add_run, submit
+        history.listed=[]
+        day=target.date().isoformat()
+        clocktext=target.strftime('%Y-%m-%d %H:%M:%S')
+        row=add_run(history,91,day)
+        row.update(startTimeLocal=clocktext,startTimeGMT=clocktext,distance=1000,elapsedDuration=320,duration=320,movingDuration=320)
+        history.extra_details['91']['summaryDTO'].update(distance=1000,elapsedDuration=320,duration=320,movingDuration=320,startTimeLocal=clocktext,startTimeGMT=clocktext)
+        history.original=zipped(steady(90,distance=1000,elapsed=320,start=convert_datetime_to_timestamp(target),hr=146))
+        imported=await submit(client,{'from':day,'to':day})
+        assert imported['state']=='complete', imported
+        await post(client,'/api/snapshots/refresh',{})
+        latest=(await client.get(audit+'/export')).json()
+        revised=latest['prospective_ledger']['evaluations'][-1]
+        assert revised['status']=='EXCLUDED' and revised['reasons']==['OUTCOME_SOURCE_SELECTION_CHANGED'], revised
+        revision_snapshot=revised['revision_snapshot_id']
+        snapshot_ids={s['header']['id'] for s in latest['snapshots']}
+        assert revision_snapshot in snapshot_ids, {'missing_revision_snapshot':revision_snapshot,'snapshots':sorted(snapshot_ids),'evaluation':revised}
+        assert (await client.get(audit+'/export',params={'as_of':evaluated_at})).json()==early
+        assert (await client.get(audit+'/replay')).json()['status']=='IDENTICAL'
+        with app.app.state.store.connect(write=True,create=True) as db:
+            saved=fitness.unpack(db.execute('SELECT inputs FROM fm_snapshots WHERE id=?',(revision_snapshot,)).fetchone()[0])
+            db.execute('UPDATE fm_snapshots SET inputs=? WHERE id=?',(fitness.pack({**saved,'synthetic_corruption':True}),revision_snapshot))
+        assert (await client.get(audit+'/replay')).json()['status']=='MISMATCH'

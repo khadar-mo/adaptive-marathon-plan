@@ -642,3 +642,27 @@ replay are available under `/workload/snapshots/{id}` and
 and supports `--import-json`, `--capture` and `--replay`; it makes no provider calls.
 See the [G3 interface and ten-part acceptance record](docs/specs/g3-acceptance.md)
 for input schemas, time/coverage policies and verification evidence.
+
+## Audit and completed weeks
+
+Open `/audit?week=YYYY-MM-DD` from the weekly planner to inspect the selected
+prescription, exact source evidence, approvals, warnings and immutable history.
+Download the local JSON audit or run joined replay without changing a plan.
+`GET /api/audit/weeks/{week}`, `/export` and `/replay` accept an exact `version`
+or recorded-knowledge `as_of` cutoff.
+
+After the week ends, choose its outcome snapshot and the session prescription
+you followed. Earlier prescriptions remain selectable after automatic reallocation.
+Record completed or shortened sessions by linking accepted actuals; explicitly
+missed sessions and unreported outcomes remain distinct. All accepted running
+actuals count once, including unlinked runs. Missing coverage leaves the verified
+total unknown while displaying the known subtotal. Strength and the separate
+marathon remain separate from training metres.
+
+Saving a closeout sets the week to COMPLETED. A correction adds a revision without
+reopening the prescription or restoring an earlier target. Original code/timing
+metadata is retained when recorded; older missing metadata stays NOT_RECORDED.
+Runtime timing measures the enclosing computation/write transaction, separately
+from deterministic candidate hashes. Outcome observation does not establish
+coaching benefit. See [P7 acceptance](docs/specs/p7-acceptance.md) for the public
+entry contract, integration evidence and evaluation limits.
