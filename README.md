@@ -538,6 +538,8 @@ Use `GET /api/fitness` to read the same evidence. `POST /api/fitness/capture` fr
 
 Open **Fitness snapshots and benchmarks** at `/validation` to inspect the history known at a cutoff, compare revisions, schedule a frozen forecast, and record a qualifying later result. The [snapshot and benchmark contract](docs/specs/g6-acceptance.md) describes the update, replay and scoring interfaces.
 
+Use **Personal forecast evaluation** at `/personal-forecast` to register criteria before future benchmarks, freeze an empirical interval, and check its coverage and error on later workouts. A matching qualified marathon forecast appears on the goal page. See the [evaluation workflow and limits](docs/specs/personal-forecast-evaluation.md).
+
 Choose **Inspect readiness for this snapshot** to interpret its frozen reports and
 wellness evidence for a particular week or completed run. The read-only page shows
 the applicable state, report and measurement dates, source versions, missingness,

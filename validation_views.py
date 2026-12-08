@@ -2,6 +2,7 @@
 from fitness_views import details, e, field, link, select, table
 import fm_snapshots as snapshots
 import forecast_validation as validation
+from prospective_evidence import audited_ledger
 import views
 
 
@@ -26,6 +27,7 @@ def page(store, identity=None, previous=None):
         select("mode", "Cutoff policy", [("AS_KNOWN", "As known at the event cutoff"), (snapshots.RECONSTRUCTION, "Event time with later evidence")], "AS_KNOWN") +
         field("config_version", "Fitness configuration (optional)") + '</fieldset>', "Save snapshot", kind="snapshot") +
         '<p>Blank cutoffs capture the local history as known now. Historical as-known snapshots require equal event and knowledge cutoffs.</p>')
+    content += '<p><a href="/personal-forecast">Personal forecast evaluation</a></p>'
     if not history:
         return views.page("Fitness snapshots and benchmarks", content + SCRIPT)
     identity = identity or history[0]["id"]
@@ -60,7 +62,7 @@ def page(store, identity=None, previous=None):
         select("riegel_observation_id", "Riegel source effort", [("", "Unspecified / unavailable"), *opts], ""),
         "Freeze forecast", kind="forecast")
     content += '<p>The comparison baseline uses the last qualified whole workout at the target distance in the selected window.</p>'
-    ledger = validation.list_ledger(store)
+    ledger = audited_ledger(validation.list_ledger(store))
     if ledger["predictions"]:
         content += '<h2>Record an observed outcome</h2>' + form("/api/validation/predictions",
             select("prediction_id", "Frozen forecast", [(p["id"], f'{p["benchmark"]} · {p["scheduled_start"]} · {p["kind"]}') for p in ledger["predictions"]], "") +
