@@ -26,6 +26,7 @@ import estimator_api
 import recording
 import provider_modes
 import provider_views
+import personal_strava
 from storage import ActiveImport, Archive, Store
 import views
 from context_web import router as context_router
@@ -231,6 +232,16 @@ def provider_attempt(attempt_id: str):
 @app.get("/providers", response_class=HTMLResponse)
 def providers_page(attempt: str | None = None):
     return provider_views.page(provider_status(), provider_attempt(attempt) if attempt is not None else None)
+
+
+@app.get("/api/personal-strava")
+def personal_strava_status(limit: int = Query(10, ge=1, le=personal_strava.MAX_LIMIT)):
+    return personal_strava.read(limit)
+
+
+@app.get("/personal-strava", response_class=HTMLResponse)
+def personal_strava_page(limit: int = Query(10, ge=1, le=personal_strava.MAX_LIMIT)):
+    return personal_strava.page(personal_strava.read(limit))
 
 
 @app.post("/api/imports/garmin", status_code=202)

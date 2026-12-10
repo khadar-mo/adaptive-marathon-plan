@@ -65,8 +65,9 @@ Timer events: {escape(capability["timer_event_coverage"])}. {len(activity["raw_s
 <input type="hidden" name="expected_revision" value="{config["revision"]}">
 <button type="submit">Save source mode</button></fieldset></form>
 <p>Garmin imports and <a href="/imports">offline FIT uploads</a> are available. FIT uploads work in every mode.</p>
-<p><strong>Strava analytics unavailable.</strong> Current Strava policy prevents this app's analytical imports and permanent activity storage.
-Signing in does not enable them. <a href="https://www.strava.com/legal/api_policy">Read the API policy</a>.</p>
+<p><strong>Durable Strava analytics unavailable.</strong> The personal single-player view is available at
+<a href="/personal-strava">Personal Strava</a>. It keeps activity data request-scoped and does not write it to history.
+<a href="https://www.strava.com/legal/api_policy">Read the API policy</a>.</p>
 <form action="/api/providers/import" method="post"><fieldset><legend>Import selected sources</legend>
 <p>Leave both dates empty for normal Garmin sync, or enter both to recheck a range.</p>
 <label>From <input type="date" name="from"></label><label>To <input type="date" name="to"></label>
