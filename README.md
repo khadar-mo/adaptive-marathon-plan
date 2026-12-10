@@ -52,20 +52,22 @@ that attempt, even if you change the choice while the import is running.
 | Mode | Current analytical import behaviour |
 |---|---|
 | `GARMIN_ONLY` | Uses the existing Garmin importer; exported FIT also works without Garmin or Strava credentials. |
-| `STRAVA_ONLY` | Returns `POLICY_BLOCKED`; no Strava activity fetch or persistence. |
+| `STRAVA_ONLY` | Returns `POLICY_BLOCKED` for durable provider imports. Use the personal single-player view for a request-scoped activity list. |
 | `BOTH` | Imports Garmin and explicitly reports the blocked Strava branch. |
 | `GARMIN_PRIMARY_FALLBACK` | Imports Garmin first. An empty relevant response or a provider failure records its own fallback cause; Strava fallback remains `POLICY_BLOCKED`. |
 
 The [Strava API Policy](https://www.strava.com/legal/api_policy), effective
-1 June 2026 and checked 25 November 2026, restricts the intended analytics,
-combination and persistent storage. [Issue #33](https://github.com/khadar-mo/adaptive-marathon-plan/issues/33)
-tracks external enablement. OAuth success does not remove the block; no runtime
-flag enables persistent Strava ingestion. Existing `runs.py strava --limit` and
-`--connect` retain their transient listing interface. Their saved grant now keeps
-accepted scopes and authenticated athlete ID when supplied; older grants keep
-unknown metadata. Optional `request(..., response_metadata={})` exposes read and
-overall rate-limit headers without changing the returned payload. A 429 stops
-the request and reports reset/retry advice; the CLI does not retry quota failures.
+1 June 2026, restricts combined analytics and persistent storage. [Issue #33](https://github.com/khadar-mo/adaptive-marathon-plan/issues/33)
+now covers a personal single-player view for the runner’s own account. Open
+`/personal-strava` or call `GET /api/personal-strava?limit=1` to read recent
+activities for the current request. The view does not write Strava data to the
+Garmin database or archive, and it does not combine provider data. Existing
+`runs.py strava --limit` and `--connect` retain their transient listing interface.
+Their saved grant keeps accepted scopes and authenticated athlete ID when supplied;
+older grants keep unknown metadata. Optional `request(..., response_metadata={})`
+exposes read and overall rate-limit headers without changing the returned payload.
+A 429 stops the request and reports reset/retry advice; the CLI does not retry quota
+failures.
 
 Mode selection controls **Import selected sources**. Explicit **Sync Garmin**
 and **Upload FIT files** on Imports remain available in every mode. Changing
@@ -87,6 +89,7 @@ The following loopback endpoints use the same configured database/archive:
 | `POST /api/providers/import` | `{}` or the existing inclusive `{"from":"2026-10-01","to":"2026-10-31"}`. Returns 202 plus attempt links, including a persisted blocked result for Strava-only. 202 accepts an attempt, not proof of data availability. |
 | `GET /api/provider-attempts/{id}` | Frozen mode, provider outcomes, fallback cause, Garmin report/scans and exact canonical versions available in that import. |
 | `POST /api/imports/strava` | Same date syntax; returns 403 with `POLICY_BLOCKED` before credentials, network or raw writes. |
+| `GET /api/personal-strava?limit=1` | Request-scoped recent personal runs from the single-player Strava account. No database or archive writes. |
 
 Use the local CLI without reading provider credentials:
 
