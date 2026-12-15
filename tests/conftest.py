@@ -1,6 +1,7 @@
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import sys
 import threading
@@ -9,6 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 import runs
+
+os.environ["COACH_AUTOSYNC"] = "0"   # never start a real Strava sync from a test
 
 
 @pytest.fixture
@@ -67,3 +70,53 @@ def upstream(monkeypatch):
         finally:
             server.shutdown()
             thread.join()
+
+
+# ---------------------------------------------------------------- the plan app
+
+from datetime import date, datetime, time, timedelta     # noqa: E402
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture
+def plan_db(tmp_path, monkeypatch):
+    """A private plan database with no provider credentials or saved grants in reach."""
+    monkeypatch.setenv("PLAN_DB_PATH", str(tmp_path / "plan.sqlite3"))
+    monkeypatch.setattr(runs, "__file__", str(tmp_path / "runs.py"))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    for name in tuple(os.environ):
+        if name.startswith(("STRAVA_", "GARMIN_", "RUNS_")):
+            monkeypatch.delenv(name)
+    return tmp_path / "plan.sqlite3"
+
+
+def strava_item(run_id, day, km=10.0, seconds=None, **extra):
+    """A Strava activity summary as the API returns it."""
+    seconds = seconds or km * 300
+    return {"id": run_id, "name": f"Run {run_id}", "sport_type": "Run", "start_date": f"{day}T07:00:00Z",
+            "start_date_local": f"{day}T07:00:00Z", "distance": km * 1000, "moving_time": seconds,
+            "elapsed_time": seconds + 60, "total_elevation_gain": 50, **extra}
+
+
+def seed_weeks(path, today, weeks=8, shape=((1, 10), (3, 10), (5, 8), (6, 18)), pace=300):
+    """Complete weeks of running before `today`'s week: (weekday, km) pairs."""
+    from coach import db as store, strava_sync
+    start = today - timedelta(days=today.weekday())
+    with store.connect(path) as db:
+        number = db.execute("SELECT coalesce(max(id), 0) FROM strava_runs").fetchone()[0]
+        for back in range(1, weeks + 1):
+            for offset, km in shape:
+                number += 1
+                strava_sync._save_summary(db, strava_item(number, start - timedelta(weeks=back) + timedelta(days=offset), km, km * pace))
+
+
+def add_run(path, run_id, day, km, seconds=None, efforts=()):
+    from coach import db as store, strava_sync
+    with store.connect(path) as db:
+        strava_sync._save_summary(db, strava_item(run_id, day, km, seconds))
+        for name, metres, elapsed in efforts:
+            db.execute("INSERT OR REPLACE INTO strava_best_efforts VALUES (?,?,?,?)", (run_id, name, metres, elapsed))

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Marathon plan</title>
+<meta name="theme-color" content="#17523d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Plan">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="icon" href="/static/icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand"><strong id="race-name">Marathon plan</strong><span id="race-sub" class="sub"></span></div>
+    <button id="sync-pill" class="pill" type="button" data-action="sync" hidden></button>
+  </header>
+  <nav aria-label="Main" id="tabs">
+    <a href="#/week" data-tab="week">This week</a>
+    <a href="#/plan" data-tab="plan">Plan</a>
+    <a href="#/progress" data-tab="progress">Progress</a>
+    <a href="#/settings" data-tab="settings">Settings</a>
+  </nav>
+  <main id="view" aria-live="polite"><p class="sub">Loading your plan…</p></main>
+</div>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+<div id="toasts" role="status" aria-live="polite"></div>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>
