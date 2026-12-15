@@ -1,0 +1,9 @@
+# Only the app goes into the image: never local data, secrets or tooling.
+*
+!requirements.txt
+!app.py
+!runs.py
+!coach/
+!deploy/start.sh
+coach/__pycache__/
+coach/**/__pycache__/

@@ -293,12 +293,18 @@ def save_grant(path, grant):
             Path(tmp.name).unlink(missing_ok=True)
 
 
+def token_dir():
+    """Where Strava grants are kept: COACH_TOKEN_DIR when hosted, otherwise ~/.config/adaptive-marathon-plan."""
+    explicit = os.environ.get("COACH_TOKEN_DIR")
+    return Path(explicit) if explicit else Path.home() / ".config" / "adaptive-marathon-plan"
+
+
 def strava_token(settings, connect=False, rejected=None):
     import fcntl  # Local CLI on macOS/Linux. Serialise refresh-token rotation.
     client_id = required(settings, "STRAVA_CLIENT_ID")
     if not client_id.isascii() or not client_id.isdigit():
         raise ConnectionProblem("Strava credential setup: set STRAVA_CLIENT_ID to your numeric Strava application ID.")
-    directory = Path.home() / ".config" / "adaptive-marathon-plan"
+    directory = token_dir()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = directory / f"strava-{client_id}.token"
 
