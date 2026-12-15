@@ -166,7 +166,7 @@ def test_the_week_can_be_set_by_days_number_of_runs_or_total():
     lower = plan(inputs={TODAY: {"days": None, "runs": None, "total_km": 30}})
     higher = plan(inputs={TODAY: {"days": None, "runs": None, "total_km": 75}})
     assert lower["weeks"][0]["planned_km"] == 30 and higher["weeks"][0]["planned_km"] == 75   # above the plan is allowed
-    assert lower["weeks"][1]["planned_km"] == plan()["weeks"][1]["planned_km"]                # one week only
+    assert lower["weeks"][1]["build"]["target"] == plan()["weeks"][1]["build"]["target"]      # one week only
     assert plan(long_run_day=5)["weeks"][0]["days"][5]["sessions"][0]["kind"] == "long"
 
 
@@ -297,21 +297,23 @@ def test_the_same_run_from_two_sources_counts_once():
 
 # ---------------------------------------------------------------- the plan as it is actually handed out, week by week
 
-def roll(approach, runs, factor=1.0, first_week_factor=None, **race):
+def roll(approach, runs, factor=1.0, first_week_factor=None, events=None, **race):
     """Rebuild the plan every Monday from what was run, run that week's sessions (scaled), and step on.
 
     Returns (weeks as shown on the first Monday, weeks as actually handed out each Monday).
     """
     settings = {**RACE, "approach": approach, "plan_start": TODAY, **race}
     runs, day = list(runs), TODAY
-    shown = engine.build_plan(settings, fitness.estimate(runs, {}, day, RACE["goal_s"]), {}, [], [], day)["weeks"]
-    given = []
+    events = events or []
+    shown = engine.build_plan(settings, fitness.estimate(runs, {}, day, RACE["goal_s"]), {}, [], events, day)["weeks"]
+    given, previous = [], None
     while True:
-        plan = engine.build_plan(settings, fitness.estimate(runs, {}, day, RACE["goal_s"]), {}, [], [], day)
+        plan = engine.build_plan(settings, fitness.estimate(runs, {}, day, RACE["goal_s"]), {}, [], events, day, previous)
         if not plan["weeks"]:
             return shown, given
         week = plan["weeks"][0]
         given.append({**week, "start_km": plan["start_km"]})
+        previous = {"planned_km": week["planned_km"], "level_km": week["level_km"], "adjusted": False}
         scale = first_week_factor if (first_week_factor and len(given) == 1) else factor
         for d in week["days"]:
             for s in d["sessions"]:
@@ -361,11 +363,35 @@ def test_a_bigger_week_carries_forward_by_approach():
     assert nxt["aggressive"]["start_km"] == 75                            # counted in full
     assert nxt["aggressive"]["weeks"][0]["planned_km"] == pytest.approx(75 * 1.18, abs=2)
     assert nxt["standard"]["start_km"] == pytest.approx(fit["capacity_km"] + 0.5 * (75 - fit["capacity_km"]))
-    assert nxt["cautious"]["start_km"] == fit["capacity_km"]
+    assert nxt["cautious"]["start_km"] == pytest.approx(fit["capacity_km"] + 0.25 * (75 - fit["capacity_km"]))
     # Running less than planned for one week does not shrink the next one.
     short = history() + [run(TODAY + timedelta(days=d), km) for d, km in ((1, 5), (6, 10))]
     short_fit = fitness.estimate(short, {}, monday, RACE["goal_s"])
-    assert engine.starting_level(short_fit, engine.APPROACHES["aggressive"]) == pytest.approx(50, abs=1)
+    assert engine.starting_level(short_fit, engine.APPROACHES["aggressive"])[0] == pytest.approx(50, abs=1)
+
+
+@pytest.mark.parametrize("approach,credit", [("cautious", 0.25), ("standard", 0.5), ("aggressive", 1.0)])
+def test_with_last_weeks_plan_known_the_level_follows_the_plan(approach, credit):
+    rules = engine.APPROACHES[approach]
+    fit = {"capacity_km": 30.0, "last_week_km": 50.0}                 # uneven history lags behind the plan
+    on_plan = {"planned_km": 50.0, "level_km": 50.0, "adjusted": False}
+    assert engine.starting_level(fit, rules, on_plan) == (50.0, False)  # followed exactly: carry on as shown
+    eased = {"planned_km": 42.5, "level_km": 50.0, "adjusted": False}   # an easier week, run as planned
+    assert engine.starting_level({**fit, "last_week_km": 42.5}, rules, eased) == (50.0, False)
+    more = engine.starting_level({**fit, "last_week_km": 70.0}, rules, on_plan)
+    assert more == (pytest.approx(50 + credit * 20), False)
+    less = engine.starting_level({**fit, "last_week_km": 20.0}, rules, on_plan)
+    assert less == (30.0, True)                                         # back to recent level, held for a week
+    chosen_small = {"planned_km": 25.0, "level_km": 50.0, "adjusted": True}
+    assert engine.starting_level({**fit, "last_week_km": 25.0}, rules, chosen_small) == (30.0, True)
+
+
+def test_after_a_short_week_the_plan_holds_before_building_again():
+    fit = {**fit_of(), "capacity_km": 40.0, "last_week_km": 20.0}
+    previous = {"planned_km": 55.0, "level_km": 55.0, "adjusted": False}
+    week = engine.build_plan({**RACE, "approach": "aggressive", "plan_start": TODAY - timedelta(weeks=1)},
+                             fit, {}, [], [], TODAY, previous)["weeks"][0]
+    assert week["build"]["target"] == pytest.approx(40) and "Back to your usual distance after a shorter week" in week["why"]
 
 
 def test_doing_more_than_planned_every_week_reaches_the_peak_sooner():
@@ -396,3 +422,63 @@ def test_week_numbers_count_from_the_start_of_the_plan():
     weeks = engine.build_plan(settings, fit_of(), {}, [], [], later)["weeks"]
     assert weeks[0]["number"] == 5 and weeks[0]["total"] == 13 and len(weeks) == 9
     assert [w["phase"] for w in weeks] == [w["phase"] for w in plan()["weeks"][4:]]
+
+
+UNEVEN = (29.5, 0, 33.9, 0, 10.0, 24.3, 5.0, 37.8)      # the runner's real last eight weeks, oldest first
+
+
+def uneven_history():
+    runs = []
+    for back, km in zip(range(len(UNEVEN), 0, -1), UNEVEN):
+        start = TODAY - timedelta(weeks=back)
+        if km:
+            runs += [run(start + timedelta(days=1), round(km * 0.3, 1)), run(start + timedelta(days=3), round(km * 0.3, 1)),
+                     run(start + timedelta(days=6), round(km * 0.4, 1))]
+    return runs
+
+
+@pytest.mark.parametrize("approach", list(engine.APPROACHES))
+def test_following_the_plan_on_an_uneven_history_still_gets_the_plan_shown(approach):
+    shown, given = roll(approach, uneven_history(), events=None)
+    for handed, promised in zip(given, shown):
+        assert handed["planned_km"] == pytest.approx(promised["planned_km"], abs=max(3, 0.06 * promised["planned_km"]))
+    assert [w["cutback"] for w in given] == [w["cutback"] for w in shown]
+
+
+def test_no_hard_sessions_on_consecutive_days_even_after_a_tune_up():
+    weeks = plan(approach="aggressive", peak_km=100, events=[HALF])["weeks"]
+    for week in weeks[:-1]:
+        key = sorted(d for d, s in runs_of(week).items() if s and s["kind"] in engine.KEY)
+        assert all(b - a >= 2 for a, b in zip(key, key[1:])), (week["number"], kinds(week))
+
+
+def test_rest_of_week_rebuild_respects_limits():
+    week = plan(approach="aggressive", peak_km=100)["weeks"][9]          # a big peak week
+    long_km = week["build"]["long_km"]
+    # Long run already done on Monday: no easy run may be longer than three quarters of the long run.
+    rest, _ = engine.remaining_sessions(week, 4, done_km=40, long_done=True, hard_done=0, runs_done=2)
+    easy = [s["km"] for ss in rest.values() for s in ss if s["kind"] == "easy"]
+    assert easy and max(easy) <= round(max(8, 0.75 * long_km))
+    # Six days already run with max_days 6: nothing more is added, not even the long run.
+    week6 = {**week, "build": {**week["build"], "max_days": 6}}
+    rest, _ = engine.remaining_sessions(week6, 6, done_km=60, long_done=False, hard_done=2, runs_done=6)
+    assert not [s for ss in rest.values() for s in ss if s["sport"] == "run"]
+    # A total the runner set wins over keeping sessions: 42 of 45 done leaves room for 3 km, not a 20 km long run.
+    capped = {**week, "build": {**week["build"], "target": 45.0, "total_given": True}}
+    rest, _ = engine.remaining_sessions(capped, 3, done_km=42, long_done=False, hard_done=0, runs_done=3)
+    assert sum(s["km"] for ss in rest.values() for s in ss if s["sport"] == "run") <= 3
+
+
+def test_strides_never_land_on_an_easy_only_day():
+    check = {"kind": "niggle", "from_date": TODAY + timedelta(days=4), "to_date": TODAY + timedelta(days=6)}
+    week = plan(checkins=[check])["weeks"][0]
+    for d, day in enumerate(week["days"]):
+        for s in day["sessions"]:
+            if any(step["type"] == "strides" for step in s["steps"]):
+                assert not day["easy_only"]
+
+
+def test_without_a_biggest_week_one_huge_week_does_not_lift_the_ceiling():
+    fit = {**fit_of(), "capacity_km": 50.0, "last_week_km": 170.0}
+    weeks = engine.build_plan({**RACE, "approach": "aggressive", "plan_start": TODAY}, fit, {}, [], [], TODAY)["weeks"]
+    assert max(w["planned_km"] for w in weeks) <= engine.guide_peak_km(RACE["goal_s"]) + 1

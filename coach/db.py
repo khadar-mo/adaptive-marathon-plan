@@ -53,6 +53,8 @@ CREATE TABLE IF NOT EXISTS events (
 """
 RACE_COLUMNS = {"approach": "TEXT NOT NULL DEFAULT 'standard'", "max_days": "INTEGER NOT NULL DEFAULT 6",
                 "strength_per_week": "INTEGER NOT NULL DEFAULT 2", "plan_start": "TEXT"}
+# What each week asked for when it was pinned (or last rebuilt), and the plan's level that week.
+WEEK_COLUMNS = {"planned_km": "REAL", "level_km": "REAL", "pinned_on": "TEXT"}
 RACE_FIELDS = ("name", "race_date", "goal_s", "long_run_day", "peak_km", "approach", "max_days", "strength_per_week")
 
 
@@ -78,6 +80,10 @@ def connect(path):
         for column, definition in RACE_COLUMNS.items():
             if column not in have:
                 db.execute(f"ALTER TABLE races ADD COLUMN {column} {definition}")
+        have = {row["name"] for row in db.execute("PRAGMA table_info(weeks)")}
+        for column, definition in WEEK_COLUMNS.items():
+            if column not in have:
+                db.execute(f"ALTER TABLE weeks ADD COLUMN {column} {definition}")
         # Plans made before plan_start existed began on the Monday of the week they were created.
         db.execute("UPDATE races SET plan_start = date(substr(created_at, 1, 10), '-6 days', 'weekday 1') "
                    "WHERE plan_start IS NULL")
@@ -139,7 +145,8 @@ def week_rows(db, race_id):
     for row in db.execute("SELECT * FROM weeks WHERE race_id=?", (race_id,)):
         result[date.fromisoformat(row["week_start"])] = {
             "days": json.loads(row["days"]) if row["days"] is not None else None, "runs": row["runs"],
-            "total_km": row["total_km"], "materialised": bool(row["materialised"])}
+            "total_km": row["total_km"], "materialised": bool(row["materialised"]), "planned_km": row["planned_km"],
+            "level_km": row["level_km"], "pinned_on": date.fromisoformat(row["pinned_on"]) if row["pinned_on"] else None}
     return result
 
 
@@ -148,6 +155,8 @@ def set_week(db, race_id, week_start, **fields):
     for name, value in fields.items():
         if name == "days" and value is not None:
             value = json.dumps(sorted(value))
+        if name == "pinned_on" and value is not None:
+            value = value.isoformat()
         db.execute(f"UPDATE weeks SET {name}=? WHERE race_id=? AND week_start=?", (value, race_id, week_start.isoformat()))
 
 
@@ -195,9 +204,17 @@ def delete_week(db, race_id, week_start):
     db.execute("DELETE FROM sessions WHERE race_id=? AND week_start=?", (race_id, week_start.isoformat()))
 
 
-def delete_planned(db, race_id, week_start, from_day):
-    db.execute("DELETE FROM sessions WHERE race_id=? AND week_start=? AND day>=? AND status='planned'",
-               (race_id, week_start.isoformat(), from_day.isoformat()))
+def delete_planned(db, race_id, week_start, from_day, *, keep_edited=True):
+    """Remove sessions not yet done from `from_day` on. Sessions the runner placed or changed stay unless asked."""
+    db.execute("DELETE FROM sessions WHERE race_id=? AND week_start=? AND day>=? AND status='planned'"
+               + (" AND edited=0" if keep_edited else ""), (race_id, week_start.isoformat(), from_day.isoformat()))
+
+
+def adjust_planned(db, race_id, week_start, delta_km):
+    """A session edit changes what the week asks for by `delta_km` (only once the week has a stored figure)."""
+    if delta_km:
+        db.execute("UPDATE weeks SET planned_km = planned_km + ? WHERE race_id=? AND week_start=? AND planned_km IS NOT NULL",
+                   (delta_km, race_id, week_start.isoformat()))
 
 
 # ---------------------------------------------------------------- check-ins and events

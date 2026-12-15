@@ -1,7 +1,7 @@
 // One screen: every action calls the JSON API and redraws in place.
 const view = document.getElementById('view');
 const dialog = document.getElementById('dialog');
-const S = { data: null, progress: null, tab: 'week', week: null, poll: null, drag: null };
+const S = { data: null, progress: null, tab: 'week', week: null, poll: null, drag: null, live: null, pending: false };
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const PHASES = {
   base: ['Base', 'Getting used to regular running. Mostly easy, one tempo.'],
@@ -71,6 +71,7 @@ async function act(work, doneText) {
 }
 
 function showSignIn(message) {
+  disconnectLive();
   if (dialog.open) dialog.close();
   clearInterval(S.poll);
   S.poll = null;
@@ -572,7 +573,41 @@ async function route() {
   if (params.get('message')) watchSync();
 }
 
+// ---------------------------------------------------------------- live updates from the server
+
+// The server tells this page when something changed (runs synced, an edit on another device).
+function connectLive() {
+  if (S.live || !window.EventSource) return;
+  S.live = new EventSource('/api/events');
+  S.live.addEventListener('changed', (event) => {
+    const change = JSON.parse(event.data);
+    if (!S.data || change.version <= (S.data.live_version ?? -1)) return;   // already showing this
+    if (change.reason === 'synced') toast(change.detail, change.detail.includes('failed'));
+    redrawSoon();
+  });
+}
+
+function disconnectLive() {
+  if (S.live) S.live.close();
+  S.live = null;
+}
+
+// Redraw with fresh data, but never while you are typing into a form: wait until you leave the field.
+function redrawSoon() {
+  const active = document.activeElement;
+  if (dialog.open || (active && active.closest('form') && active.matches('input, select, textarea'))) {
+    S.pending = true;
+    return;
+  }
+  S.pending = false;
+  refresh().catch((error) => { if (error.signIn) showSignIn(); });
+}
+
+document.addEventListener('focusout', () => setTimeout(() => { if (S.pending) redrawSoon(); }, 0));
+dialog.addEventListener('close', () => { if (S.pending) redrawSoon(); });
+
 function watchSync() {
+  if (S.live) return;                 // the live connection reports when the sync finishes
   if (S.poll) return;
   S.poll = setInterval(async () => {
     try {
@@ -675,6 +710,7 @@ const forms = {
       await api('POST', '/api/session', { password: f.get('password') });
       await refresh();
       await route();
+      connectLive();
       startSync({ auto: true }, true);
     } catch (error) {
       form.querySelector('input[name=password]').value = '';
@@ -751,6 +787,7 @@ window.addEventListener('hashchange', route);
   try {
     await refresh();
     await route();
+    connectLive();
     startSync({ auto: true }, true);
   } catch (error) {
     if (error.signIn) showSignIn();

@@ -26,18 +26,18 @@ HALF_KM = 21.1
 # 0 keeps the damped four-week rule, 1 builds the next week from what you actually ran.
 APPROACHES = {
     "cautious": {"label": "Cautious", "ramp": 1.10, "step": 4.0, "cutback": 0.80, "spike": 1.10, "long_step": 2.0,
-                 "credit": 0.0,
-                 "about": "Weekly distance up about 10% (at least 4 km), long run up 10%. A bigger week than planned "
-                          "only nudges the next one. Lowest injury risk, slowest build."},
+                 "credit": 0.25,
+                 "about": "Weekly distance up about 10% (at least 4 km), long run up 10% (or 2 km). A bigger week than "
+                          "planned only nudges the next one. Lowest injury risk, slowest build."},
     "standard": {"label": "Standard", "ramp": 1.13, "step": 5.0, "cutback": 0.82, "spike": 1.12, "long_step": 2.5,
                  "credit": 0.5,
-                 "about": "Weekly distance up about 13% (at least 5 km), long run up about 12%. Half of any extra "
-                          "distance you run carries into the next week."},
+                 "about": "Weekly distance up about 13% (at least 5 km), long run up about 12% (or 2.5 km). Half of any "
+                          "extra distance you run carries into the next week."},
     "aggressive": {"label": "Aggressive", "ramp": 1.18, "step": 7.0, "cutback": 0.85, "spike": 1.15, "long_step": 3.0,
                    "credit": 1.0,
-                   "about": "Weekly distance up about 18% (at least 7 km), long run up 15%. Extra distance counts in "
-                            "full: the next week builds from what you actually ran. Fastest build and clearly higher "
-                            "injury risk: check in at the first niggle."},
+                   "about": "Weekly distance up about 18% (at least 7 km), long run up 15% (or 3 km). Extra distance "
+                            "counts in full: the next week builds from what you actually ran. Fastest build and clearly "
+                            "higher injury risk: check in at the first niggle."},
 }
 TAPER = {2: (0.78, 0.70), 1: (0.58, 0.50)}   # weeks to race → (share of peak volume, share of peak long run)
 RACE_WEEK_SHARE = 0.30
@@ -245,8 +245,7 @@ def _place(sessions, available, long_day, easy_only=(), fixed=None):
     preference = [1, 3, 2, 4, 5, 0, 6]
     dropped = []
     for session in (s for s in sessions if s["kind"] in HARD):
-        spaced = [d for d in free if d not in easy_only and min(abs(d - h) for h in hard_days) >= 2]
-        options = spaced or ([] if fixed else [d for d in free if d not in easy_only])
+        options = [d for d in free if d not in easy_only and min(abs(d - h) for h in hard_days) >= 2]
         if not options:
             dropped.append(session)
             continue
@@ -270,12 +269,13 @@ def _place(sessions, available, long_day, easy_only=(), fixed=None):
 
 
 def week_sessions(target_km, long_km, kinds, runs, available, long_day, *, strides=False, scale=1.0,
-                  easy_only=(), fixed=None, week_km=None):
+                  easy_only=(), fixed=None, week_km=None, easy_cap=None, strict=False):
     """Run sessions for one ordinary week, keyed by weekday. Returns (sessions, note).
 
     `fixed` sessions (a tune-up race and its shake-out) stay where they are and count
     towards `target_km`. `week_km` sizes the hard sessions and run lengths when only part
-    of a week is being planned; it defaults to `target_km`.
+    of a week is being planned; it defaults to `target_km`. With `strict`, `target_km` is a limit the
+    runner set: a hard session goes in only if it fits.
     """
     fixed = dict(fixed or {})
     week_km = week_km or target_km
@@ -294,7 +294,9 @@ def week_sessions(target_km, long_km, kinds, runs, available, long_day, *, strid
     hard = []
     for kind in kinds[:max(0, slots - len(sessions))]:
         candidate = quality_session(kind, week_km, scale)
-        # Keep hard sessions a minority of the week; the first one always goes in.
+        # Keep hard sessions a minority of the week; the first one always goes in, unless it does not fit a limit.
+        if strict and sum(s["km"] for s in sessions + hard) + candidate["km"] > target_km:
+            continue
         if not hard or sum(s["km"] for s in hard) + candidate["km"] <= 0.40 * week_km:
             hard.append(candidate)
     hard = hard[:2 if runs >= 5 else 1]
@@ -307,7 +309,7 @@ def week_sessions(target_km, long_km, kinds, runs, available, long_day, *, strid
     if count > 0 and left >= 3:
         while count > 1 and left / count < 4:
             count -= 1
-        ceiling = max(8.0, 0.75 * long_km) if long_km else max(8.0, 0.4 * week_km)
+        ceiling = easy_cap or (max(8.0, 0.75 * long_km) if long_km else max(8.0, 0.4 * week_km))
         each = min(left / count, ceiling)
         if each * count < left - max(3.0, 0.1 * week_km):
             note = (f"These days fit about {round(sum(s['km'] for s in sessions) + each * count)} km of the "
@@ -317,13 +319,17 @@ def week_sessions(target_km, long_km, kinds, runs, available, long_day, *, strid
             medium = min(each * 1.4, ceiling)
             sizes = [medium] + [(each * count - medium) / (count - 1)] * (count - 1)
         easy = [session_of("easy", max(3, round(size))) for size in sizes]
-        if each < ceiling:   # nothing was capped, so make the week add up exactly
+        if each < ceiling:   # nothing was capped, so make the week add up exactly, on the run with most room
             drift = round(target_km) - sum(s["km"] for s in sessions + easy)
-            easy[0] = session_of("easy", max(3, easy[0]["km"] + drift))
-        if strides:
-            easy[-1]["steps"].append({"type": "strides", "count": 6, "seconds": 20})
+            index = min(range(len(easy)), key=lambda i: easy[i]["km"]) if drift > 0 else \
+                max(range(len(easy)), key=lambda i: easy[i]["km"])
+            easy[index] = session_of("easy", max(3, min(round(ceiling), easy[index]["km"] + drift)))
         sessions += easy
     placed, _ = _place(sessions, available, long_day, easy_only, fixed)
+    if strides:   # relaxed fast strides on one easy day that allows faster running
+        easy_days = [d for d, s in sorted(placed.items()) if s["kind"] == "easy" and not s.get("fixed") and d not in easy_only]
+        if easy_days:
+            placed[easy_days[-1]]["steps"].append({"type": "strides", "count": 6, "seconds": 20})
     return placed, note
 
 
@@ -403,7 +409,7 @@ def modifiers(checkins, events):
             for day in days:
                 touch(day, 0.8, "Niggle: easy running only, less distance")
         elif kind == "tired":
-            easy.update(days)
+            easy.update(days + [days[-1] + timedelta(days=1)])
             for day in days:
                 touch(day, 0.9, "Tired: hard sessions eased")
     for event in events:
@@ -413,20 +419,38 @@ def modifiers(checkins, events):
 
 # ---------------------------------------------------------------- the plan
 
-def starting_level(fit, rules):
-    """Weekly km to build from this week: your recent level, plus the approach's share of any bigger last week."""
-    base = fit["capacity_km"]
-    extra = max(0.0, fit.get("last_week_km", 0.0) - base)
-    return max(base + rules.get("credit", 0.0) * extra, MIN_WEEK_KM)
+def starting_level(fit, rules, previous=None):
+    """Weekly km to build this week from, and whether to hold it there rather than add to it.
+
+    `previous` is last week as the plan set it ({"planned_km", "level_km", "adjusted"}), when there was one.
+    * Ran last week as planned (an easier or taper week counts): carry on from the plan's level.
+    * Ran more: the approach's share of the extra is added (aggressive all of it).
+    * Ran less, or chose a smaller week: build from your recent four weeks instead, and hold that level
+      for a week rather than adding to it straight away.
+    With no plan last week, your recent four weeks are the level and anything above them is the extra.
+    """
+    last, recent, credit = fit.get("last_week_km", 0.0), fit["capacity_km"], rules.get("credit", 0.0)
+    if previous and previous.get("level_km"):
+        level, planned = previous["level_km"], previous.get("planned_km") or previous["level_km"]
+        if last >= 0.9 * level or (last >= 0.9 * planned and not previous.get("adjusted")):
+            base, hold = level, False
+        else:
+            base, hold = min(recent, level), True
+        extra = max(0.0, last - max(planned, level))
+    else:
+        base, hold = recent, False
+        extra = max(0.0, last - recent)
+    return max(base + credit * extra, MIN_WEEK_KM), hold
 
 
-def build_plan(race, fit, inputs, checkins, events, today):
+def build_plan(race, fit, inputs, checkins, events, today, previous=None):
     """Weeks from this Monday to race week.
 
     race: {"race_date", "goal_s", "approach", "max_days", "long_run_day", "peak_km", "strength_per_week",
            "plan_start" (the Monday the plan began; phases, easier weeks and the taper are counted from it)}
     fit: fitness.estimate(...); inputs: {week_start: {"days", "runs", "total_km"}}
     checkins: [{"kind", "from_date", "to_date"}]; events: [{"event_date", "distance_m", "name"}]
+    previous: last week as the plan set it, see starting_level()
     """
     first, race_week = monday(today), monday(race["race_date"])
     guide = guide_peak_km(race["goal_s"])
@@ -439,9 +463,11 @@ def build_plan(race, fit, inputs, checkins, events, today):
     total = (race_week - plan_start).days // 7 + 1
     rules = APPROACHES[race.get("approach") or "standard"]
     lengths = phase_lengths(total)
-    level = starting_level(fit, rules)
+    level, hold = starting_level(fit, rules, previous)
     start_km = level
-    cap = race["peak_km"] or max(guide, level)
+    # Without a biggest-week setting the ceiling is what the goal usually takes, or your recent level if
+    # that is already higher; one huge week does not lift it.
+    cap = race["peak_km"] or max(guide, fit["capacity_km"])
     max_days = race.get("max_days") or 7
     long_day = race["long_run_day"]
     floor_long = max(6.0, min(10.0, 0.4 * level))
@@ -468,6 +494,10 @@ def build_plan(race, fit, inputs, checkins, events, today):
             if cutback:
                 target = min(level, cap) * rules["cutback"]
                 why.append("Easier week to absorb the training")
+            elif hold and index == 0:
+                level = min(cap, level)          # back to your level after a short week, before building again
+                target = level
+                why.append("Back to your usual distance after a shorter week")
             else:
                 level = min(cap, max(level * rules["ramp"], level + rules["step"]))
                 target = level
@@ -477,7 +507,7 @@ def build_plan(race, fit, inputs, checkins, events, today):
             target = min(level, cap) * RACE_WEEK_SHARE
         target *= factors.get(start, 1.0)
         if event:
-            target *= 0.85
+            target *= 1.0 if cutback else 0.85     # an easier week is already eased; do not cut twice
             why.append(f"Tune-up race: {event['name']}")
         if given.get("total_km") is not None:
             target = given["total_km"]
@@ -542,7 +572,8 @@ def build_plan(race, fit, inputs, checkins, events, today):
             "running_km": run_km - (RACE_KM if to_race == 0 else 0), "long_km": long_planned,
             "adjusted": bool(given), "note": note, "why": why, "event": event, "level_km": level,
             "build": {"target": target, "long_km": long_km, "kinds": kinds, "runs": runs_wanted, "long_day": long_day,
-                      "race_week": to_race == 0, **options},
+                      "race_week": to_race == 0, "max_days": max_days, "total_given": given.get("total_km") is not None,
+                      **options},
         })
     notes = []
     peak = max(week["running_km"] for week in weeks)
@@ -553,9 +584,10 @@ def build_plan(race, fit, inputs, checkins, events, today):
             "start_km": start_km, "credit": rules.get("credit", 0.0), "plan_start": plan_start}
 
 
-def remaining_sessions(week, from_weekday, *, done_km, long_done, hard_done, runs_done):
+def remaining_sessions(week, from_weekday, *, done_km, long_done, hard_done, runs_done, keep=None):
     """Re-plan the rest of a week that is already under way, keeping what has happened.
 
+    keep: {weekday: session} run sessions the runner placed themselves, which stay where they are.
     Returns ({weekday: [sessions]}, note) for weekdays from `from_weekday` on.
     """
     build, days = week["build"], week["days"]
@@ -563,18 +595,38 @@ def remaining_sessions(week, from_weekday, *, done_km, long_done, hard_done, run
     if build["race_week"]:
         runs = {d: [s for s in days[d]["sessions"] if s["sport"] == "run"] for d in range(from_weekday, 7)}
         return {d: runs[d] + strength[d] for d in range(from_weekday, 7)}, None
-    available = [d for d in range(from_weekday, 7) if not days[d]["unavailable"]]
+    easy_only = {d for d in range(7) if days[d]["easy_only"]}
     fixed = {d: s for d in range(from_weekday, 7) for s in days[d]["sessions"] if s.get("fixed")}
-    # Running more than planned early in the week must not cost the sessions that matter: the long run
-    # and the next hard session stay, and only the easy distance shrinks.
+    for d, session in (keep or {}).items():
+        if d >= from_weekday and not (session["kind"] in HARD and d in easy_only):
+            fixed[d] = {**session, "fixed": True}
+    long_done = long_done or any(s["kind"] == "long" for s in fixed.values())
+    hard_done += sum(1 for s in fixed.values() if s["kind"] in HARD)
+    available = [d for d in range(from_weekday, 7) if not days[d]["unavailable"] or d in fixed]
+    hard_limit = 2 if build["runs"] >= 5 else 1
+    kinds_left = build["kinds"][hard_done:][:max(0, hard_limit - hard_done)]
+    if not any(d not in easy_only and d not in fixed for d in available):
+        kinds_left = []                          # nowhere left that allows a hard session
     long_left = 0.0 if long_done else build["long_km"]
-    kinds_left = build["kinds"][hard_done:][:max(0, 2 - hard_done) if build["runs"] >= 5 else max(0, 1 - hard_done)]
-    key_km = (long_left if long_left >= 5 else 0) + sum(quality_session(k, build["target"], build["scale"])["km"]
-                                                         for k in kinds_left)
+    # A run count the runner set, and the most running days a week, still hold.
+    days_left = max(0, build.get("max_days", 7) - runs_done)
+    fixed_km = sum(s["km"] for s in fixed.values())
+    if build.get("total_given"):
+        # The runner said how much this week can hold: that wins over keeping any session.
+        target = max(0.0, build["target"] - done_km)
+    else:
+        # Running more early in the week must not cost the sessions that matter: the long run and the next
+        # hard session stay, and only the easy distance shrinks.
+        key_km = (long_left if long_left >= 5 else 0) + sum(quality_session(k, build["target"], build["scale"])["km"]
+                                                             for k in kinds_left)
+        target = max(build["target"] - done_km, key_km + fixed_km)
     key_runs = (1 if long_left >= 5 else 0) + len(kinds_left)
+    runs = min(max(len(fixed) + key_runs, build["runs"] - runs_done), max(days_left, len(fixed)))
+    easy_cap = max(8.0, 0.75 * build["long_km"]) if build["long_km"] else None
     planned, note = week_sessions(
-        max(build["target"] - done_km, key_km + sum(s["km"] for s in fixed.values())), long_left, kinds_left,
-        max(len(fixed) + key_runs, build["runs"] - runs_done), available, build["long_day"], strides=build["strides"],
-        scale=build["scale"], easy_only={d for d in range(7) if days[d]["easy_only"]}, fixed=fixed,
-        week_km=build["target"])
+        target, long_left, kinds_left, runs, available, build["long_day"], strides=build["strides"],
+        scale=build["scale"], easy_only=easy_only, fixed=fixed, week_km=build["target"], easy_cap=easy_cap,
+        strict=bool(build.get("total_given")))
+    for d in fixed:                              # placed by the runner: written back as they were
+        planned[d] = {k: v for k, v in planned[d].items() if k != "fixed"} if d in (keep or {}) else planned[d]
     return {d: ([planned[d]] if d in planned else []) + strength[d] for d in range(from_weekday, 7)}, note

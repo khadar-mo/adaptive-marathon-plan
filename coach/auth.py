@@ -93,6 +93,17 @@ def valid_session(db, token):
     return bool(row) and datetime.fromisoformat(row["expires_at"]) > _now()
 
 
+def renew_session(db, token):
+    """Push a session's expiry back to 30 days from now, at most once a day. True when it was renewed."""
+    now = _now()
+    row = db.execute("SELECT expires_at FROM auth_sessions WHERE token_hash=?", (_digest(token),)).fetchone()
+    if not row or datetime.fromisoformat(row["expires_at"]) - now > timedelta(days=SESSION_DAYS - 1):
+        return False
+    db.execute("UPDATE auth_sessions SET expires_at=? WHERE token_hash=?",
+               ((now + timedelta(days=SESSION_DAYS)).isoformat(), _digest(token)))
+    return True
+
+
 def end_session(db, token):
     if token:
         db.executescript(SCHEMA)

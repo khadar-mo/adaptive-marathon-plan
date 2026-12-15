@@ -184,3 +184,35 @@ def test_hosted_sign_in_and_out_in_a_browser(tmp_path):
             assert not problems, problems
     finally:
         del os.environ["COACH_PASSWORD_HASH"]
+
+
+def test_a_change_on_one_device_appears_on_another_without_reloading(tmp_path):
+    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    if not chrome:
+        if os.environ.get("GITHUB_ACTIONS"):
+            pytest.fail("The browser test requires Chrome on the runner")
+        pytest.skip("Put Chrome or Chromium on PATH to run the browser test")
+    from playwright.sync_api import expect, sync_playwright
+
+    today = date.today()
+    race = today - timedelta(days=today.weekday()) + timedelta(weeks=15, days=6)
+    seed_weeks(tmp_path / "plan.sqlite3", today)
+    with serve(tmp_path / "plan.sqlite3") as port, sync_playwright() as driver, driver.chromium.launch(executable_path=chrome) as browser:
+        phone, laptop = browser.new_page(), browser.new_page()
+        loads = []
+        laptop.on("request", lambda request: loads.append(request.url) if request.is_navigation_request() else None)
+        phone.goto(f"http://127.0.0.1:{port}/")
+        phone.fill("form[data-form=race] input[name=name]", "Live test")
+        phone.fill("form[data-form=race] input[name=race_date]", race.isoformat())
+        phone.fill("form[data-form=race] input[name=goal]", "3:30:00")
+        phone.click("text=Create plan")
+        expect(phone.locator("h1")).to_have_text("What to run this week")
+        laptop.goto(f"http://127.0.0.1:{port}/")
+        expect(laptop.locator("#race-name")).to_have_text("Live test")
+        laptop.wait_for_timeout(500)                                          # live connection open
+        phone.click("text=Check in:")
+        phone.check("dialog input[value=niggle]")
+        phone.fill("dialog textarea[name=note]", "pushed from the phone")
+        phone.click("text=Save check-in")
+        expect(laptop.locator(".banner", has_text="pushed from the phone")).to_be_visible(timeout=8000)
+        assert len(loads) == 1, loads                                          # the laptop never reloaded

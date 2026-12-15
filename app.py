@@ -1,4 +1,5 @@
 """The marathon plan: one local FastAPI process serving a JSON API and a single-page app."""
+import asyncio
 from contextlib import asynccontextmanager
 import os
 from pathlib import Path
@@ -10,13 +11,21 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from coach import auth, db as store
-from coach.api import STATIC, router
+from coach import live
+from coach.api import STATIC, router, sync_on_schedule
 
 
 @asynccontextmanager
 async def lifespan(app):
+    # On a public address the app must have a password: refuse to start rather than serve your data openly.
+    if os.environ.get("COACH_PUBLIC_URL", "").strip() and not auth.enabled() and os.environ.get("COACH_ALLOW_NO_PASSWORD") != "1":
+        raise RuntimeError("COACH_PUBLIC_URL is set but COACH_PASSWORD_HASH is not. Set a password: python3 -m coach.auth")
     app.state.plan_db = Path(os.environ.get("PLAN_DB_PATH", "plan.sqlite3"))
-    yield
+    schedule = asyncio.create_task(sync_on_schedule(app.state.plan_db))
+    try:
+        yield
+    finally:
+        schedule.cancel()
 
 
 app = FastAPI(lifespan=lifespan, title="Marathon plan")
@@ -50,12 +59,19 @@ def needs_sign_in(path):
 @app.middleware("http")
 async def sign_in_required(request: Request, call_next):
     """Hosted with a password set: everything except the page shell and the sign-in endpoint needs a session."""
+    renewed = None
     if needs_sign_in(request.url.path):
+        token = request.cookies.get(auth.COOKIE)
         with store.connect(app.state.plan_db) as db:
-            signed_in = auth.valid_session(db, request.cookies.get(auth.COOKIE))
+            signed_in = auth.valid_session(db, token)
+            if signed_in and auth.renew_session(db, token):
+                renewed = token
         if not signed_in:
             return JSONResponse({"detail": "Sign in to continue.", "sign_in": True}, status_code=401)
-    return await call_next(request)
+    response = await call_next(request)
+    if renewed:   # used regularly, you stay signed in; untouched for 30 days, you sign in again
+        response.headers.append("Set-Cookie", auth.cookie_header(renewed))
+    return response
 
 
 @app.middleware("http")
@@ -77,10 +93,16 @@ async def same_origin_writes(request: Request, call_next):
         if not allowed or not (origin is None or origin == "null" or origin in expected):
             return JSONResponse({"detail": "This request did not come from the app."}, status_code=403)
     response = await call_next(request)
+    if request.method not in ("GET", "HEAD", "OPTIONS") and response.status_code < 400 \
+            and request.url.path not in ("/api/session", "/api/sync"):
+        live.changed("edit")          # other open pages (another device) redraw
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "same-origin"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Content-Security-Policy"] = CSP
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(), camera=(), microphone=(), payment=()"
     if request.url.scheme == "https" or public_origin().startswith("https://"):
         response.headers["Strict-Transport-Security"] = "max-age=31536000"
     return response

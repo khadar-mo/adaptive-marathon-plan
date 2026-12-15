@@ -3,19 +3,21 @@ from datetime import date, datetime, timedelta
 import os
 from pathlib import Path
 import re
+import asyncio
 import threading
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Body, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
 import runs as provider
-from coach import auth, db as store, engine, garmin_sync, planner, strava_sync, training_log, workout_fit
+from coach import auth, db as store, engine, garmin_sync, live, planner, strava_sync, training_log, workout_fit
 
 router = APIRouter()
 STATIC = Path(__file__).with_name("static")
-AUTOSYNC_HOURS = 3
+AUTOSYNC_HOURS = 3            # fetch runs when the last sync is older than this
+SCHEDULE_CHECK_MINUTES = 15   # how often the server asks itself that question
 MAX_FIT_BYTES = 20 * 1024 * 1024
 _running = {"strava": threading.Lock(), "garmin": threading.Lock()}
 
@@ -112,7 +114,9 @@ def sign_out(request: Request):
 @router.get("/api/state")
 def state(request: Request, week: str | None = None):
     with store.connect(path_of(request)) as db:
-        return {**planner.state(db, today(), week), "sync": sync_status(db), "auth": {"enabled": auth.enabled()}}
+        version = live.current()["version"]      # read before the state, so a change made meanwhile is not missed
+        return {**planner.state(db, today(), week), "sync": sync_status(db), "auth": {"enabled": auth.enabled()},
+                "live_version": version}
 
 
 @router.get("/api/progress")
@@ -315,10 +319,42 @@ def _run_sync(source, path, full):
     lock = _running[source]
     if not lock.acquire(blocking=False):
         return
+    result = None
     try:
-        (strava_sync if source == "strava" else garmin_sync).sync(path, full=full)
+        live.changed("sync-started", source)
+        result = (strava_sync if source == "strava" else garmin_sync).sync(path, full=full)
     finally:
         lock.release()
+        added = (result or {}).get("added") or 0
+        name = "Strava" if source == "strava" else "Garmin"
+        if result and result.get("state") == "complete":
+            detail = f"{added} new run{'s' if added != 1 else ''} from {name}" + (": your plan is updated." if added else ".")
+        else:
+            detail = f"{name} sync failed: {(result or {}).get('detail') or 'try again later.'}"
+        live.changed("synced", detail, added)
+
+
+def sync_if_due(path):
+    """Fetch runs from each connected source whose last sync is older than AUTOSYNC_HOURS. Returns what ran."""
+    if os.environ.get("COACH_AUTOSYNC", "1") == "0":
+        return []
+    with store.connect(path) as db:
+        due = [source for source in ("strava", "garmin")
+               if (strava_sync.connected() if source == "strava" else garmin_sync.configured())
+               and not _running[source].locked() and _stale(db, source)]
+    for source in due:
+        _run_sync(source, path, False)
+    return due
+
+
+async def sync_on_schedule(path, every_s=SCHEDULE_CHECK_MINUTES * 60):
+    """Runs for as long as the server does: keeps your runs current even when the app is closed."""
+    while True:
+        try:
+            await asyncio.to_thread(sync_if_due, path)
+        except Exception:      # one failed round must not stop the schedule; the sync log has the detail
+            pass
+        await asyncio.sleep(every_s)
 
 
 def _stale(db, source):
@@ -327,6 +363,13 @@ def _stale(db, source):
         return True
     stamp = datetime.fromisoformat(row["finished_at"] or row["started_at"])
     return datetime.now(stamp.tzinfo) - stamp >= timedelta(hours=AUTOSYNC_HOURS)
+
+
+@router.get("/api/events")
+async def events(request: Request):
+    """Live updates for an open page (Server-Sent Events)."""
+    return StreamingResponse(live.stream(request.is_disconnected), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
 @router.get("/api/sync")

@@ -180,7 +180,8 @@ async def test_how_much_can_i_train_rebuilds_the_days_ahead_and_resets(plan_db, 
         await ok(client.put("/api/weeks/2026-12-14/input", json={"days": [5, 6], "runs": None, "total_km": None}))
         midweek = await week(client)
         assert midweek["input"]["days"] == [0, 1, 5, 6] and midweek["days"][1]["sessions"][0]["status"] == "done"
-        assert [s["title"] for day in midweek["days"][2:] for s in day["sessions"] if s["sport"] == "run"] == ["Tempo run", "Long run"]
+        # Only Saturday and Sunday left: no hard session the day before the long run, so Saturday is easy.
+        assert [s["title"] for day in midweek["days"][2:] for s in day["sessions"] if s["sport"] == "run"] == ["Easy run", "Long run"]
 
 
 async def test_a_future_week_is_recomputed_until_it_is_edited(plan_db, today):
@@ -324,3 +325,100 @@ async def test_only_the_apps_own_pages_can_change_things(plan_db, today):
         await ok(client.post("/api/races", json=GOAL, headers={"Origin": "null", "Sec-Fetch-Site": "same-origin"}))
         runs = (await client.get("/api/runs")).json()
         assert runs == {"count": 0, "runs": []}
+
+
+async def test_summary_compares_with_what_the_week_asked_for_even_after_a_rebuild(plan_db, today):
+    seed_weeks(plan_db, MONDAY)
+    async with server() as client:
+        await ok(client.post("/api/races", json={**GOAL, "approach": "aggressive"}))
+        asked = (await week(client))["planned_km"]
+        add_run(plan_db, 901, MONDAY + timedelta(days=1), 12.0)              # more than the easy run planned
+        add_run(plan_db, 902, MONDAY + timedelta(days=2), 10.0)              # on a rest day
+        today.day = MONDAY + timedelta(days=3)
+        await ok(client.put("/api/weeks/2026-12-14/input", json={"days": None, "runs": None, "total_km": None}))
+        rebuilt = await week(client)
+        assert rebuilt["planned_km"] == asked                                  # the week still asks for the same
+        kept = [s["kind"] for d in rebuilt["days"][3:] for s in d["sessions"] if s["sport"] == "run"]
+        assert "long" in kept and "tempo" in kept
+        for d in rebuilt["days"][3:]:
+            for s in d["sessions"]:
+                if s["sport"] == "run":
+                    add_run(plan_db, 910 + d["weekday"], d["date"], s["km"])
+        today.day = MONDAY + timedelta(days=7)
+        verdict = (await client.get("/api/state")).json()["verdict"]
+    done = 22 + sum(s["km"] for d in rebuilt["days"][3:] for s in d["sessions"] if s["sport"] == "run")
+    assert f"{done:.1f} km run against {asked:.0f} km planned" in verdict["lines"][0]
+    assert verdict["headline"] == ("You ran more than planned" if done >= 1.1 * asked else "Week done in full")
+
+
+async def test_a_week_first_opened_midweek_and_run_in_full_reads_done_in_full(plan_db, today):
+    seed_weeks(plan_db, MONDAY)
+    async with server() as client:
+        await ok(client.post("/api/races", json=GOAL))
+        for d in (await week(client))["days"]:                                 # week 1 run as planned
+            for s in d["sessions"]:
+                if s["sport"] == "run":
+                    add_run(plan_db, 800 + d["weekday"], d["date"], s["km"])
+        today.day = date(2026, 12, 20)
+        shown = await week(client, "2026-12-21")                              # looked at ahead on Sunday, not pinned
+        tuesday = next(s for s in shown["days"][1]["sessions"] if s["sport"] == "run")
+        add_run(plan_db, 901, date(2026, 12, 22), tuesday["km"])
+        today.day = date(2026, 12, 23)                                        # first opened on Wednesday
+        pinned = await week(client)
+        assert pinned["planned_km"] == shown["planned_km"]
+        for d in pinned["days"][2:]:
+            for s in d["sessions"]:
+                if s["sport"] == "run":
+                    add_run(plan_db, 920 + d["weekday"], d["date"], s["km"])
+        today.day = date(2026, 12, 28)
+        verdict = (await client.get("/api/state")).json()["verdict"]
+    assert verdict["headline"] == "Week done in full", verdict
+
+
+async def test_check_ins_keep_your_own_changes_and_feeling_great_changes_nothing(plan_db, today):
+    seed_weeks(plan_db, MONDAY)
+    async with server() as client:
+        await ok(client.post("/api/races", json=GOAL))
+        await week(client)
+        nxt = await week(client, "2026-12-21")
+        easy = next(s for s in nxt["days"][1]["sessions"] if s["sport"] == "run")
+        await ok(client.post(f"/api/sessions/{easy['id']}/move", json={"date": "2026-12-21"}))   # pins next week
+        moved = titles(await week(client, "2026-12-21"))
+        await ok(client.post("/api/checkins", json={"kind": "niggle", "from": "2026-12-18", "to": "2026-12-20"}))
+        assert titles(await week(client, "2026-12-21")) == moved               # the niggle ends before that week
+        before = titles(await week(client))
+        await ok(client.post("/api/checkins", json={"kind": "great", "from": "2026-12-15", "to": "2026-12-20"}))
+        assert titles(await week(client)) == before
+
+
+async def test_a_run_done_today_counts_and_today_is_not_planned_again(plan_db, today):
+    seed_weeks(plan_db, MONDAY)
+    async with server() as client:
+        await ok(client.post("/api/races", json=GOAL))
+        await week(client)
+        today.day = MONDAY + timedelta(days=3)                                 # Thursday, tempo day
+        add_run(plan_db, 901, today.day, 20.0)                                 # a long run instead of the tempo
+        await ok(client.put("/api/weeks/2026-12-14/input", json={"days": None, "runs": None, "total_km": None}))
+        view = await week(client)
+    runs = [(d["weekday"], s["kind"]) for d in view["days"] for s in d["sessions"] if s["sport"] == "run" and s["status"] == "planned"]
+    assert all(day > 3 for day, _ in runs)                                      # nothing more today
+    assert ("long" not in [k for _, k in runs])                               # the 20 km counted as the long run
+
+
+async def test_a_future_week_you_edited_is_brought_up_to_date_when_it_starts(plan_db, today):
+    seed_weeks(plan_db, MONDAY)
+    async with server() as client:
+        await ok(client.post("/api/races", json={**GOAL, "approach": "aggressive"}))
+        await week(client)
+        ahead = await week(client, "2026-12-21")
+        easy = next(s for s in ahead["days"][1]["sessions"] if s["sport"] == "run")
+        await ok(client.post(f"/api/sessions/{easy['id']}/move", json={"date": "2026-12-21"}))
+        stale = await week(client, "2026-12-21")
+        for d in (await week(client))["days"]:                                   # run this week far beyond the plan
+            for s in d["sessions"]:
+                if s["sport"] == "run":
+                    add_run(plan_db, 930 + d["weekday"], d["date"], s["km"] * 1.5)
+        today.day = date(2026, 12, 21)
+        fresh = await week(client)
+    assert fresh["planned_km"] > stale["planned_km"]                           # refreshed from what was run
+    assert fresh["days"][0]["sessions"][0]["edited"]                            # your moved session is still there

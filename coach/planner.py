@@ -17,10 +17,12 @@ CHECKIN_KINDS = {
 CHECKIN_EFFECT = {
     "niggle": "Easy running only and about 20% less distance on those days' weeks.",
     "ill": "No running on those days, then three easy days.",
-    "tired": "Hard sessions become easy and the week is about 10% shorter.",
-    "great": "Logged. The plan already pushes; nothing is added.",
+    "tired": "Easy running only on those days and the day after, and the week is about 10% shorter.",
+    "great": "Logged only. The plan already pushes, so nothing changes.",
     "away": "No sessions on those days; the rest of the week is rebuilt around them.",
 }
+# Days after a check-in's last day that it also changes (None: it changes nothing, so nothing is rebuilt).
+CHECKIN_REACH = {"niggle": 0, "ill": 3, "tired": 1, "great": None, "away": 0}
 FEELS = ("easy", "ok", "hard")
 
 
@@ -76,10 +78,24 @@ def load(db, today):
     fit = fitness.estimate(runs, efforts, today, race["goal_s"], results)
     checkins = store.checkins(db, monday(today) - timedelta(days=7))
     week_rows = store.week_rows(db, race["id"])
-    inputs = {start: row for start, row in week_rows.items()
-              if row["days"] is not None or row["runs"] or row["total_km"] is not None}
-    plan = engine.build_plan(race, fit, inputs, checkins, events, today)
+    inputs = {start: row for start, row in week_rows.items() if _has_input(row)}
+    plan = engine.build_plan(race, fit, inputs, checkins, events, today, _previous(week_rows, checkins, today))
     return Context(race, runs, efforts, events, fit, checkins, week_rows, plan, today)
+
+
+def _has_input(row):
+    return row["days"] is not None or bool(row["runs"]) or row["total_km"] is not None
+
+
+def _previous(week_rows, checkins, today):
+    """Last week as the plan set it, for engine.starting_level. A week cut short by a check-in counts as adjusted."""
+    start = monday(today) - timedelta(weeks=1)
+    row = week_rows.get(start)
+    if not row or not row.get("level_km"):
+        return None
+    eased = any(c["kind"] in ("niggle", "ill", "tired", "away") and c["from_date"] <= start + timedelta(days=6)
+                and c["to_date"] >= start for c in checkins)
+    return {"planned_km": row["planned_km"], "level_km": row["level_km"], "adjusted": _has_input(row) or eased}
 
 
 def plan_week(ctx, start):
@@ -96,53 +112,102 @@ def _runs_in(ctx, start):
     return [run for run in ctx.runs if start <= run.day < start + timedelta(weeks=1)]
 
 
+def _plan_from(ctx, start, cutoff):
+    """First day still to plan: `cutoff`, or tomorrow if you have already run today."""
+    if cutoff == ctx.today and any(run.day == ctx.today for run in _runs_in(ctx, start)):
+        return cutoff + timedelta(days=1)
+    return cutoff
+
+
 def _fill(db, ctx, week, cutoff):
-    """Write sessions for the days from `cutoff` on, counting what already happened before it."""
+    """Write sessions for the days from `cutoff` on, counting what already happened before it.
+
+    Sessions you placed or changed yourself stay where they are, unless the week no longer allows them
+    (a day you are now away, or a hard session on a day that is now easy only).
+    """
     start, race_id = week["start"], ctx.race["id"]
+    cutoff = _plan_from(ctx, start, cutoff)
     from_weekday = max(0, (cutoff - start).days)
-    rows = [row for row in store.sessions(db, race_id, start)]
-    kept = {(row["day"], row["sport"]) for row in rows if row["day"] >= cutoff}
-    ran = {}
+    days = week["days"]
+    for row in store.sessions(db, race_id, start):
+        weekday = (row["day"] - start).days
+        if (row["day"] >= cutoff and row["status"] == "planned" and row["edited"] and row["sport"] == "run"
+                and (days[weekday]["unavailable"] or (row["kind"] in engine.HARD and days[weekday]["easy_only"]))):
+            store.delete_session(db, row["id"])
+    rows = store.sessions(db, race_id, start)
+    kept_rows = [row for row in rows if row["day"] >= cutoff]
+    kept = {(row["day"], row["sport"]) for row in kept_rows}
+    keep = {(row["day"] - start).days: row for row in kept_rows if row["sport"] == "run" and row["status"] == "planned"}
+    by_day = {}
     for run in _runs_in(ctx, start):
         if run.day < cutoff:
-            ran[run.day] = ran.get(run.day, 0.0) + run.km
+            by_day.setdefault(run.day, []).append(run)
     run_rows = [row for row in rows if row["sport"] == "run" and row["status"] != "skipped"]
-    for row in run_rows:      # ticked off by hand with no recording behind it
-        if row["status"] == "done" and row["day"] not in ran:
-            ran[row["day"]] = row["km"]
-    long_km = week["build"]["long_km"]
-    hard_days = {row["day"] for row in run_rows if row["kind"] in engine.HARD}   # a long workout is not the long run
-    if from_weekday == 0 and not ran and not kept:
-        by_weekday = {weekday: day["sessions"] for weekday, day in enumerate(week["days"])}
+    row_on = {row["day"]: row for row in run_rows if row["day"] < cutoff}
+    ticked = {day: row for day, row in row_on.items() if row["status"] == "done" and day not in by_day}
+    done_km = sum(run.km for runs in by_day.values() for run in runs) + sum(row["km"] for row in ticked.values())
+    long_target = max([week["build"]["long_km"]] + [row["km"] for row in run_rows if row["kind"] == "long"])
+    long_done, hard_done = False, 0
+    for day in set(by_day) | set(ticked):
+        planned = row_on.get(day)
+        if day in ticked:                                    # ticked off by hand, with no recording behind it
+            long_done |= planned["kind"] == "long"
+            hard_done += planned["kind"] in engine.HARD
+            continue
+        biggest = max(run.km for run in by_day[day])          # one long run, not two runs added together
+        hard_day = planned is not None and planned["kind"] in engine.HARD
+        if long_target and biggest >= 0.8 * long_target and (not hard_day or biggest >= 1.5 * planned["km"]):
+            long_done = True
+        elif hard_day:
+            hard_done += 1
+    if from_weekday > 6:
+        by_weekday = {}
+    elif from_weekday == 0 and not by_day and not ticked and not kept_rows:
+        by_weekday = {weekday: day["sessions"] for weekday, day in enumerate(days)}
     else:
         by_weekday, _ = engine.remaining_sessions(
-            week, from_weekday, done_km=sum(ran.values()),
-            long_done=bool(long_km) and (any(km >= 0.8 * long_km and day not in hard_days for day, km in ran.items())
-                                         or any(row["kind"] == "long" and row["day"] in ran for row in run_rows)),
-            hard_done=sum(1 for row in run_rows if row["kind"] in engine.HARD and row["day"] in ran),
-            runs_done=len(ran))
+            week, from_weekday, done_km=done_km, long_done=long_done, hard_done=hard_done,
+            runs_done=len(set(by_day) | set(ticked)), keep=keep)
     for weekday, sessions in by_weekday.items():
         day = start + timedelta(days=weekday)
         for session in sessions:
             if day >= cutoff and (day, session["sport"]) not in kept:
                 store.add_session(db, race_id, start, day, session)
-    store.set_week(db, race_id, start, materialised=1)
+    # What the week asks for: the plan's figure for the whole week, with your own changes to sessions on top.
+    engine_km = {weekday: sum(s["km"] for s in day["sessions"] if s["sport"] == "run") for weekday, day in enumerate(days)}
+    own = sum(row["km"] - engine_km[weekday] for weekday, row in keep.items() if row["edited"])
+    store.set_week(db, race_id, start, materialised=1, pinned_on=ctx.today, level_km=week["level_km"],
+                   planned_km=round(week["planned_km"] + own, 1))
 
 
 def ensure_current_week(db, ctx):
-    """The week in progress is pinned the first time it is looked at."""
-    if ctx.plan["weeks"] and not is_materialised(ctx, ctx.plan["weeks"][0]["start"]):
+    """The week in progress is pinned the first time it is looked at.
+
+    A week you pinned earlier by editing it is brought up to date when it starts, keeping your own changes,
+    because what you ran in the meantime may have changed it.
+    """
+    if not ctx.plan["weeks"]:
+        return ctx
+    start = ctx.plan["weeks"][0]["start"]
+    row = ctx.week_rows.get(start) or {}
+    if not row.get("materialised"):
         _fill(db, ctx, ctx.plan["weeks"][0], ctx.today)
-        return load(db, ctx.today)
-    return ctx
+    elif row.get("pinned_on") is None:            # pinned by an earlier version: leave the week as it is
+        current = [r for r in store.sessions(db, ctx.race["id"], start) if r["sport"] == "run" and r["status"] != "skipped"]
+        store.set_week(db, ctx.race["id"], start, pinned_on=start, planned_km=round(sum(r["km"] for r in current), 1))
+    elif row["pinned_on"] < start:
+        replan(db, ctx, start)
+    else:
+        return ctx
+    return load(db, ctx.today)
 
 
 def replan(db, ctx, start):
-    """Rebuild the days still ahead in a pinned week; days gone and anything ticked off stay."""
+    """Rebuild the days still ahead in a pinned week; days gone, anything ticked off and your own edits stay."""
     week = plan_week(ctx, start)
     if week and is_materialised(ctx, start):
         cutoff = max(ctx.today, start)
-        store.delete_planned(db, ctx.race["id"], start, cutoff)
+        store.delete_planned(db, ctx.race["id"], start, _plan_from(ctx, start, cutoff))
         _fill(db, ctx, week, cutoff)
 
 
@@ -152,6 +217,14 @@ def replan_between(db, today, first, last):
     for week in ctx.plan["weeks"] if ctx else ():
         if week["end"] >= max(first, today) and week["start"] <= last:
             replan(db, ctx, week["start"])
+
+
+def planned_km_of(db, ctx, start):
+    """What a week asked for: its stored figure once pinned, otherwise the sum of its run sessions."""
+    row = ctx.week_rows.get(start) or {}
+    if row.get("planned_km") is not None:
+        return row["planned_km"]
+    return sum(r["km"] for r in store.sessions(db, ctx.race["id"], start) if r["sport"] == "run" and r["status"] != "skipped")
 
 
 # ---------------------------------------------------------------- what the page shows
@@ -207,6 +280,8 @@ def week_view(db, ctx, week):
                      "sessions": sessions, "runs": [_run_view(run) for run in runs_today]})
     run_sessions = [s for day in days for s in day["sessions"] if s["sport"] == "run" and s["status"] != "skipped"]
     given = ctx.week_rows.get(start, {})
+    if pinned and given.get("planned_km") is not None:
+        planned_km = given["planned_km"]
     view = {
         "start": start.isoformat(), "end": week["end"].isoformat(), "number": week["number"], "total": week["total"],
         "weeks_to_race": week["weeks_to_race"], "phase": week["phase"], "cutback": week["cutback"],
@@ -306,7 +381,7 @@ def verdict(db, ctx):
     planned_km = 0.0
     if rows:
         planned = [row for row in rows if row["status"] != "skipped"]
-        planned_km = sum(row["km"] for row in planned)          # what the plan asked for, not what was run
+        planned_km = planned_km_of(db, ctx, last)               # what the plan asked for, not what was run
         hit = [row for row in planned if row["day"] in ran_days or row["status"] == "done"]
         missed = [row for row in planned if row not in hit]
         share = done_km / planned_km if planned_km else 1
@@ -336,21 +411,22 @@ def verdict(db, ctx):
             lines.append(f"New fastest {best['label']}: {short_clock(best['seconds'])}.")
     plan = ctx.plan
     base = ctx.fit["capacity_km"]
-    if done_km > base + 1 and done_km > planned_km * 1.05:
-        credit = plan.get("credit", 0.0)
+    if planned_km and done_km > planned_km * 1.05:
+        credit, start_km = plan.get("credit", 0.0), plan.get("start_km", base)
         if credit >= 1:
             lines.append(f"Your {done_km:.0f} km counts in full: this week builds from it.")
-        elif credit > 0:
-            lines.append(f"Half of the extra counts: this week builds from {plan.get('start_km', base):.0f} km. "
-                         "Aggressive in Settings counts it all.")
         else:
-            lines.append(f"Cautious keeps the build steady: this week builds from {plan.get('start_km', base):.0f} km, "
-                         "your level over the last four weeks.")
+            share = "Half" if credit == 0.5 else "A quarter"
+            lines.append(f"{share} of the extra counts: this week builds from {start_km:.0f} km. "
+                         "Aggressive in Settings counts it all.")
     this = plan["weeks"][0] if plan["weeks"] else None
     if this:
-        change = f"This week: {this['planned_km']:.0f} km"
-        if this["long_km"]:
-            change += f", long run {this['long_km']:.0f} km"
+        current = [r for r in store.sessions(db, ctx.race["id"], this["start"]) if r["sport"] == "run" and r["status"] != "skipped"]
+        week_km = planned_km_of(db, ctx, this["start"]) if current else this["planned_km"]
+        long_km = max((r["km"] for r in current if r["kind"] == "long"), default=0) if current else this["long_km"]
+        change = f"This week: {week_km:.0f} km"
+        if long_km:
+            change += f", long run {long_km:.0f} km"
         lines.append(change + ("." if not this["why"] else f" ({'; '.join(this['why']).lower()})."))
     return {"week_start": last.isoformat(), "headline": headline, "lines": lines}
 
@@ -374,7 +450,7 @@ def state(db, today, week_start=None):
     basis = fit["basis"]
     history = []
     for start, km in fitness.weekly_km(ctx.runs, monday(today) - timedelta(weeks=1), 8):
-        planned = sum(row["km"] for row in store.sessions(db, race["id"], start) if row["sport"] == "run" and row["status"] != "skipped")
+        planned = planned_km_of(db, ctx, start)
         history.append({"start": start.isoformat(), "done_km": round(km, 1), "planned_km": round(planned, 1) or None})
     days_left = (race["race_date"] - today).days
     return {
@@ -420,7 +496,7 @@ def progress(db, today):
         rows = [row for row in store.sessions(db, ctx.race["id"], start) if row["sport"] == "run" and row["status"] != "skipped"]
         runs = _runs_in(ctx, start)
         ran_days = {run.day for run in runs}
-        planned = sum(row["km"] for row in rows)
+        planned = planned_km_of(db, ctx, start)
         done = sum(run.km for run in runs)
         weeks.append({"start": start.isoformat(), "planned_km": round(planned, 1) or None, "done_km": round(done, 1),
                       "sessions_planned": len(rows), "sessions_done": sum(1 for row in rows if row["day"] in ran_days or row["status"] == "done")})
@@ -523,6 +599,8 @@ def move_session(db, today, session_id, to_day):
             store.update_session(db, other["id"], day=row["day"], edited=1)     # swap the two days
         elif other["kind"] == "easy" or other["sport"] == "strength":
             store.delete_session(db, other["id"])                               # a missed key session replaces an easy day
+            if other["sport"] == "run":
+                store.adjust_planned(db, row_race(db, row), start, -other["km"])
         else:
             raise Problem("That day already has a key session.")
     store.update_session(db, row["id"], day=to_day, status="planned", edited=1)
@@ -542,6 +620,7 @@ def edit_session(db, today, session_id, kind, km):
         raise Problem("Distance must be between 1 and 60 km.")
     session = engine.session_of(kind, km)
     store.update_session(db, row["id"], kind=kind, km=session["km"], spec=session, edited=1)
+    store.adjust_planned(db, row_race(db, row), row["week_start"], session["km"] - row["km"])
 
 
 def add_session(db, today, day, kind, km):
@@ -555,14 +634,19 @@ def add_session(db, today, day, kind, km):
         _fill(db, ctx, week, week["start"])
     if any(r["day"] == day and r["sport"] == "run" for r in store.sessions(db, ctx.race["id"], week["start"])):
         raise Problem("That day already has a run. Change it instead.")
-    store.add_session(db, ctx.race["id"], week["start"], day, engine.session_of(kind, km), edited=True)
+    session = engine.session_of(kind, km)
+    store.add_session(db, ctx.race["id"], week["start"], day, session, edited=True)
+    store.adjust_planned(db, ctx.race["id"], week["start"], session["km"])
 
 
 def remove_session(db, today, session_id):
     row = resolve(db, today, session_id)
     if row.get("fixed") or row["kind"] in ("race", "tuneup"):
         raise Problem("Race day cannot be removed here. Remove the race in settings.")
+    race_id = row_race(db, row)
     store.delete_session(db, row["id"])
+    if row["sport"] == "run":
+        store.adjust_planned(db, race_id, row["week_start"], -row["km"])
 
 
 def set_status(db, today, session_id, status, feel, note):
@@ -582,14 +666,16 @@ def add_checkin(db, today, kind, first, last, note):
     if last < today - timedelta(days=7) or (last - first).days > 60:
         raise Problem("Check-ins cover up to 60 days and cannot be entirely in the past.")
     store.add_checkin(db, kind, first, last, (note or "").strip()[:500] or None)
-    replan_between(db, today, first, last + timedelta(days=3))
+    if CHECKIN_REACH[kind] is not None:
+        replan_between(db, today, first, last + timedelta(days=CHECKIN_REACH[kind]))
 
 
 def remove_checkin(db, today, checkin_id):
     check = store.get_checkin(db, checkin_id)
     if check:
         store.delete_checkin(db, checkin_id)
-        replan_between(db, today, check["from_date"], check["to_date"] + timedelta(days=3))
+        if CHECKIN_REACH[check["kind"]] is not None:
+            replan_between(db, today, check["from_date"], check["to_date"] + timedelta(days=CHECKIN_REACH[check["kind"]]))
 
 
 def save_event(db, today, event_id, name, event_date, distance_km, result_s):

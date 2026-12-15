@@ -8,3 +8,5 @@ plan.sqlite3-*
 runs.sqlite3
 runs.sqlite3-*
 runs-archive/
+fly.toml
+backups/

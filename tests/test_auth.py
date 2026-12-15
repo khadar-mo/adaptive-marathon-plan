@@ -135,3 +135,55 @@ async def test_on_your_own_computer_there_is_no_sign_in(plan_db, today):
         assert (await client.get("/api/session")).json() == {"enabled": False, "signed_in": True}
         assert (await client.get("/api/state")).status_code == 200
         assert "strict-transport-security" not in (await client.get("/")).headers
+
+
+def test_a_session_in_use_is_renewed_at_most_daily(plan_db, monkeypatch):
+    with store.connect(plan_db) as db:
+        token = auth.create_session(db)
+        assert not auth.renew_session(db, token)                           # brand new: nothing to do
+        later = datetime.now(timezone.utc) + timedelta(days=20)
+        monkeypatch.setattr(auth, "_now", lambda: later)
+        assert auth.renew_session(db, token) and auth.valid_session(db, token)
+        assert not auth.renew_session(db, token)                           # already renewed today
+        monkeypatch.setattr(auth, "_now", lambda: later + timedelta(days=auth.SESSION_DAYS - 1))
+        assert auth.valid_session(db, token)                               # 49 days after sign-in, still in
+        assert not auth.renew_session(db, "not-a-token")
+
+
+@pytest.mark.anyio
+async def test_hosted_pages_carry_the_security_headers_and_renew_the_cookie(hosted, monkeypatch):
+    async with app.app.router.lifespan_context(app.app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app.app), base_url=PUBLIC,
+                                     headers={"Origin": PUBLIC}) as client:
+            page = await client.get("/")
+            assert page.headers["x-frame-options"] == "DENY" and page.headers["cross-origin-opener-policy"] == "same-origin"
+            assert "camera=()" in page.headers["permissions-policy"]
+            await ok(client.post("/api/session", json={"password": PASSWORD}))
+            later = datetime.now(timezone.utc) + timedelta(days=10)
+            monkeypatch.setattr(auth, "_now", lambda: later)
+            reply = await client.get("/api/session")
+            assert reply.status_code == 200
+            renewed = await client.get("/api/state")
+            assert renewed.headers["set-cookie"].startswith("__Host-session=")
+            assert "set-cookie" not in (await client.get("/api/state")).headers
+
+
+def test_backup_makes_a_consistent_private_copy(plan_db, tmp_path):
+    from coach import backup
+    with store.connect(plan_db) as db:
+        store.add_checkin(db, "great", MONDAY, MONDAY, "copied")
+    target = backup.backup(plan_db, tmp_path / "backups" / "plan.sqlite3")
+    assert target.stat().st_mode & 0o777 == 0o600 and not (tmp_path / "backups" / "plan.sqlite3.partial").exists()
+    with store.connect(target) as db:
+        assert store.checkins(db)[0]["note"] == "copied"
+    with pytest.raises(SystemExit, match="No database"):
+        backup.backup(tmp_path / "missing.sqlite3", tmp_path / "x.sqlite3")
+
+
+@pytest.mark.anyio
+async def test_a_public_address_without_a_password_refuses_to_start(plan_db, monkeypatch):
+    monkeypatch.setenv("COACH_PUBLIC_URL", PUBLIC)
+    monkeypatch.delenv("COACH_PASSWORD_HASH", raising=False)
+    with pytest.raises(RuntimeError, match="COACH_PASSWORD_HASH"):
+        async with app.app.router.lifespan_context(app.app):
+            pass
