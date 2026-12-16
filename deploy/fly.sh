@@ -16,8 +16,9 @@ case "${1:-}" in
   setup)
     NAME="${2:?Give the app a name, e.g. deploy/fly.sh setup kadz-marathon-plan (it becomes <name>.fly.dev)}"
     [ -f fly.toml ] && { echo "fly.toml already exists for app $(app)."; exit 1; }
-    sed "s/__APP__/$NAME/g" deploy/fly.toml.template > fly.toml
+    # Create the app first: names are global, and a taken name must not leave a fly.toml behind.
     fly apps create "$NAME"
+    sed "s/__APP__/$NAME/g" deploy/fly.toml.template > fly.toml
     fly volumes create data --app "$NAME" --region lhr --size 1 --snapshot-retention 14 --yes
     # Only the provider credentials the app needs go up, never the whole .env.
     if [ -f .env ]; then
